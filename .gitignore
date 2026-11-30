@@ -1,10 +1,10 @@
 # Directory Artifacts #
 #######################
 build/
-.gradle/
 target/
 
-### IntelliJ IDEA ###
+# IntelliJ IDEA #
+#################
 /.idea/
 .idea
 *.iws
@@ -14,7 +14,7 @@ target/
 # Development Area #
 ####################
 src/dev/
-
+data/
 
 # Compiled Artifacts #
 ######################
@@ -46,17 +46,13 @@ src/dev/
 *.war
 *.ear
 *.zip
-!gradle/wrapper/gradle-wrapper.jar
-/.nb-gradle/profiles/private/
 
 
 # Miscellaneous #
 #################
 References/
-snap/wrk/
 
 
-# Our runtime configration file (changes with every run) #
-##########################################################
+# Our runtime configuration file (changes with every run) #
+###########################################################
 /.gpxlab
-

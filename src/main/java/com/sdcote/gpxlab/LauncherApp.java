@@ -29,7 +29,8 @@ public class LauncherApp extends Application {
     private static final String APP_TITLE = "GPXLab Launcher";
     private final List<LauncherCommand> commands = List.of(
             new LauncherCommand("Sanitize GPX", "Remove selected information from a GPX file.", SanitizeGPX::display),
-            new LauncherCommand("GPX Simplifier", "Simplify GPX tracks while preserving their centerline.", SimplifyGPX::display));
+            new LauncherCommand("GPX Simplifier", "Simplify GPX tracks while preserving their centerline.", SimplifyGPX::display),
+            new LauncherCommand("Add POIs", "Add points of interest near GPX tracks.", AddPois::display));
 
     public static void main(String[] args) {
         launch(args);
