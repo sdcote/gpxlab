@@ -3,6 +3,7 @@ package com.sdcote.gpxlab;
 import coyote.commons.cfg.Config;
 import coyote.commons.dataframe.DataFrame;
 
+import com.sdcote.gpxlab.data.PointOfInterest;
 import com.sdcote.gpxlab.poi.BoundingBox;
 import com.sdcote.gpxlab.poi.OverpassPoiSource;
 import com.sdcote.gpxlab.poi.Poi;
@@ -31,6 +32,7 @@ public final class AddPois {
     private static final String OUTPUT = "output";
     private static final String MARGIN = "marginKm";
     private static final String ADD_ANONYMOUS = "addAnonymous";
+    private static final String CACHE_POIS = "cachePois";
     private static final String SOURCE_PREFIX = "source:";
     private static final double DEFAULT_MARGIN = 1.5;
     private static final double EARTH_RADIUS_KM = 6371.0;
@@ -43,8 +45,10 @@ public final class AddPois {
      * @param sourceNames selected source names, or null for defaults
      * @param margin search margin in kilometers
      * @param addAnonymous whether unnamed POIs are included
+     * @param cachePois whether retrieved POIs should be saved in the repository
      */
-    record Settings(Path input, Path output, List<String> sourceNames, double margin, boolean addAnonymous) { }
+    record Settings(Path input, Path output, List<String> sourceNames, double margin, boolean addAnonymous,
+                    boolean cachePois) { }
 
     /** Prevents construction. */
     private AddPois() { }
@@ -54,7 +58,7 @@ public final class AddPois {
         List<String> names = SOURCES.stream().map(Choice::name).toList();
         Settings settings = loadSettings(GPXLab.CONFIG, names);
         var dialog = new AddPoisParametersDialog(null, names, settings.input(), settings.output(),
-                settings.sourceNames(), settings.margin(), settings.addAnonymous());
+                settings.sourceNames(), settings.margin(), settings.addAnonymous(), settings.cachePois());
         dialog.showAndWait().ifPresent(parameters -> {
             saveSettings(GPXLab.CONFIG, parameters, names);
             GPXLab.saveConfig();
@@ -67,7 +71,8 @@ public final class AddPois {
                             .filter(choice -> parameters.sourceNames().contains(choice.name()))
                             .map(Choice::factory).toList();
                     Path output = execute(parameters.path(), parameters.outputPath(), parameters.overwriteApproved(),
-                            parameters.margin(), parameters.addAnonymous(), selected, (progress, message) -> {
+                            parameters.margin(), parameters.addAnonymous(), parameters.cachePois(), selected,
+                            (progress, message) -> {
                                 if (status.isCanceled()) throw new CancellationException();
                                 status.update(progress, message);
                             });
@@ -96,7 +101,7 @@ public final class AddPois {
      */
     static Settings loadSettings(Config config, List<String> names) {
         if (config == null || !(config.get(SECTION) instanceof DataFrame frame)) {
-            return new Settings(null, null, null, DEFAULT_MARGIN, false);
+            return new Settings(null, null, null, DEFAULT_MARGIN, false, true);
         }
         Config section = new Config(frame);
         double margin = DEFAULT_MARGIN;
@@ -105,8 +110,10 @@ public final class AddPois {
             if (Double.isFinite(value) && value >= 0) margin = value;
         } catch (NumberFormatException | NullPointerException ignored) { }
         List<String> selected = names.stream().filter(name -> Boolean.parseBoolean(section.getString(SOURCE_PREFIX + name))).toList();
+        String cacheSetting = section.getString(CACHE_POIS);
         return new Settings(readPath(section.getString(INPUT)), readPath(section.getString(OUTPUT)), selected, margin,
-                Boolean.parseBoolean(section.getString(ADD_ANONYMOUS)));
+                Boolean.parseBoolean(section.getString(ADD_ANONYMOUS)),
+                cacheSetting == null || Boolean.parseBoolean(cacheSetting));
     }
 
     /** Saves confirmed values while preserving other configuration entries.
@@ -122,10 +129,12 @@ public final class AddPois {
         section.removeAll(OUTPUT);
         section.removeAll(MARGIN);
         section.removeAll(ADD_ANONYMOUS);
+        section.removeAll(CACHE_POIS);
         section.put(INPUT, parameters.path().toString());
         section.put(OUTPUT, parameters.outputPath().toString());
         section.put(MARGIN, Double.toString(parameters.margin()));
         section.put(ADD_ANONYMOUS, parameters.addAnonymous());
+        section.put(CACHE_POIS, parameters.cachePois());
         for (String name : names) {
             String key = SOURCE_PREFIX + name;
             section.removeAll(key);
@@ -162,7 +171,7 @@ public final class AddPois {
     public static Path execute(Path input, Path output, boolean overwrite, double margin,
                                List<Supplier<PoiSource>> factories, BiConsumer<Double, String> status)
             throws IOException, InterruptedException {
-        return execute(input, output, overwrite, margin, false, factories, status);
+        return execute(input, output, overwrite, margin, false, false, factories, status);
     }
 
     /**
@@ -182,6 +191,30 @@ public final class AddPois {
      */
     public static Path execute(Path input, Path output, boolean overwrite, double margin, boolean addAnonymous,
                                List<Supplier<PoiSource>> factories, BiConsumer<Double, String> status)
+            throws IOException, InterruptedException {
+        return execute(input, output, overwrite, margin, addAnonymous, false, factories, status);
+    }
+
+    /**
+     * Reads tracks, queries each source and publishes a complete GPX file only after all work succeeds.
+     * When caching is enabled, every returned POI is upserted before the anonymous-name filter runs.
+     * Sources are created and closed individually, including when a query or repository operation fails.
+     *
+     * @param input input GPX path
+     * @param output destination distinct from the input
+     * @param overwrite whether an existing destination may be replaced
+     * @param margin search margin in kilometers
+     * @param addAnonymous whether to include POIs with missing or blank names
+     * @param cachePois whether to upsert every returned POI in the repository
+     * @param factories selected source factories
+     * @param status progress and status callback; may throw to cancel before publication
+     * @return destination path
+     * @throws IOException if reading, querying or publishing fails
+     * @throws InterruptedException if a source query is interrupted
+     */
+    public static Path execute(Path input, Path output, boolean overwrite, double margin, boolean addAnonymous,
+                               boolean cachePois, List<Supplier<PoiSource>> factories,
+                               BiConsumer<Double, String> status)
             throws IOException, InterruptedException {
         Objects.requireNonNull(input, "input");
         Objects.requireNonNull(output, "output");
@@ -206,6 +239,7 @@ public final class AddPois {
                 List<Poi> pois = source.query(bounds);
                 status.accept(progress + 0.04, "Processing " + pois.size() + " points of interest");
                 for (Poi poi : pois) {
+                    if (cachePois) PointOfInterest.upsert(poi);
                     String name = poi.tags().get("name");
                     if (!addAnonymous && (name == null || name.isBlank())) continue;
                     var point = WayPoint.builder().lat(poi.latitude()).lon(poi.longitude());

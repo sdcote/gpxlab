@@ -31,6 +31,7 @@ public final class AddPoisParametersDialog extends Dialog<AddPoisParametersDialo
     private static final String LABEL_STYLE = "-fx-text-fill: #ffffff;";
     private static final String BUTTON_STYLE = "-fx-background-color: #3c3f41; -fx-text-fill: #ffffff;";
     private static final double DEFAULT_MARGIN = 1.5;
+    private static final boolean DEFAULT_CACHE_POIS = true;
 
     /**
      * The selected paths, source names, margin, and overwrite authorization.
@@ -41,9 +42,16 @@ public final class AddPoisParametersDialog extends Dialog<AddPoisParametersDialo
      * @param margin nonnegative finite margin
      * @param overwriteApproved whether overwriting the destination was explicitly approved
      * @param addAnonymous whether unnamed POIs should be included
+     * @param cachePois whether retrieved POIs should be saved in the repository
      */
     public record Parameters(Path path, Path outputPath, List<String> sourceNames, double margin,
-                             boolean overwriteApproved, boolean addAnonymous) {
+                             boolean overwriteApproved, boolean addAnonymous, boolean cachePois) {
+        /** Creates an immutable result with the default enabled POI caching behavior. */
+        public Parameters(Path path, Path outputPath, List<String> sourceNames, double margin,
+                          boolean overwriteApproved, boolean addAnonymous) {
+            this(path, outputPath, sourceNames, margin, overwriteApproved, addAnonymous, DEFAULT_CACHE_POIS);
+        }
+
         /** Creates an immutable result with valid required values. */
         public Parameters {
             Objects.requireNonNull(path, "path");
@@ -63,7 +71,7 @@ public final class AddPoisParametersDialog extends Dialog<AddPoisParametersDialo
      * @param sourceNames available source names in display and result order
      */
     public AddPoisParametersDialog(Window owner, List<String> sourceNames) {
-        this(owner, sourceNames, null, null, null, DEFAULT_MARGIN, false);
+        this(owner, sourceNames, null, null, null, DEFAULT_MARGIN, false, DEFAULT_CACHE_POIS);
     }
 
     /** Creates a dialog initialized with previously executed values.
@@ -77,6 +85,23 @@ public final class AddPoisParametersDialog extends Dialog<AddPoisParametersDialo
      */
     public AddPoisParametersDialog(Window owner, List<String> sourceNames, Path initialInput, Path initialOutput,
                                    List<String> selectedSources, double initialMargin, boolean initialAddAnonymous) {
+        this(owner, sourceNames, initialInput, initialOutput, selectedSources, initialMargin, initialAddAnonymous,
+                DEFAULT_CACHE_POIS);
+    }
+
+    /** Creates a dialog initialized with previously executed values.
+     * @param owner owner window, or null
+     * @param sourceNames available source names
+     * @param initialInput saved input path, or null
+     * @param initialOutput saved output path, or null
+     * @param selectedSources saved selections, or null to select all
+     * @param initialMargin saved search margin in kilometers
+     * @param initialAddAnonymous saved anonymous POI preference
+     * @param initialCachePois saved repository caching preference
+     */
+    public AddPoisParametersDialog(Window owner, List<String> sourceNames, Path initialInput, Path initialOutput,
+                                   List<String> selectedSources, double initialMargin, boolean initialAddAnonymous,
+                                   boolean initialCachePois) {
         List<String> names = List.copyOf(sourceNames);
         if (owner != null) initOwner(owner);
         setTitle("Add POIs");
@@ -134,11 +159,14 @@ public final class AddPoisParametersDialog extends Dialog<AddPoisParametersDialo
         CheckBox anonymous = new CheckBox("Add Anonymous POIs");
         anonymous.setStyle(LABEL_STYLE);
         anonymous.setSelected(initialAddAnonymous);
+        CheckBox cachePois = new CheckBox("Cache Retrieved POIs in Repository");
+        cachePois.setStyle(LABEL_STYLE);
+        cachePois.setSelected(initialCachePois);
         Label validation = new Label();
         validation.setStyle("-fx-text-fill: #ff8080;");
         validation.setWrapText(true);
         VBox content = new VBox(10, fileLabel, fileBox, outputLabel, outputField, sourceLabel, scroll,
-                marginLabel, marginField, anonymous, validation);
+                marginLabel, marginField, anonymous, cachePois, validation);
         content.setPadding(new Insets(20));
         content.setPrefWidth(500);
         getDialogPane().setContent(content);
@@ -199,7 +227,8 @@ public final class AddPoisParametersDialog extends Dialog<AddPoisParametersDialo
                 if (checkBoxes.get(i).isSelected()) selected.add(names.get(i));
             }
             return new Parameters(Path.of(fileField.getText().trim()), Path.of(outputField.getText().trim()),
-                    selected, Double.parseDouble(marginField.getText().trim()), overwriteApproved[0], anonymous.isSelected());
+                    selected, Double.parseDouble(marginField.getText().trim()), overwriteApproved[0],
+                    anonymous.isSelected(), cachePois.isSelected());
         });
     }
 

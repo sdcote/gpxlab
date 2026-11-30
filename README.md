@@ -34,6 +34,11 @@ Choose **Sanitize GPX**, select a readable file and one or more sanitizers, then
 ### GPX Simplifier
 Choose **GPX Simplifier** to reduce track points using minimum step distance, centerline tolerance, and elevation smoothing settings. Selecting an input suggests a `-simplified.gpx` output; you can change it and confirm before overwriting an existing file. Executed settings are remembered in `.gpxlab`; canceling does not save them.
 
+### POI Repository
+`com.sdcote.gpxlab.data.PointOfInterest` stores standard GPX 1.1 waypoint fields in one H2 `poi` table. Each inserted record receives a generated database ID; callers can insert, update, find by ID, find by exact latitude/longitude, search an inclusive northwest/southeast bounding box, count, and delete records. Multiple links are retained in the single `link` column. Add POIs caches every retrieved waypoint by exact coordinates by default, including unnamed points excluded from the output GPX; a later result at the same coordinates replaces the earlier cached waypoint. Clear **Cache Retrieved POIs in Repository** to disable caching for that run. Cache failures abort the operation and prevent publication of the output file.
+
+The H2 database is created at `./db/PointOfInterest` relative to the process working directory; tests or other callers can select another database base path with `PointOfInterest.setDatabasePath(Path)`. On first use, the repository migrates waypoint XML from the previous POI schema, then drops its old tag table and every other table in this dedicated database. The new schema has no columns for OSM identity, arbitrary OSM tags, or GPX extensions; those values are not retained by migration. `PointOfInterest.shutdown()` closes the pool, and subsequent calls reopen the same configured database.
+
 ## Build & Run
 Build with Java 25 and `mvn clean package`, then run `java -Dvault.password=YOUR_PASSWORD -jar target/gpxlab-0.1.jar`. The executable JAR includes runtime dependencies and JavaFX native libraries for the platform on which it was built; build separately for other platforms.
 

@@ -14,7 +14,7 @@ target/
 # Development Area #
 ####################
 src/dev/
-data/
+/data/
 
 # Compiled Artifacts #
 ######################

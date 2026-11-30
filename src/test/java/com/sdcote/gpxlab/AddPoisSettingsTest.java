@@ -24,8 +24,11 @@ class AddPoisSettingsTest {
         assertNull(defaults.sourceNames());
         assertEquals(1.5, defaults.margin());
         assertFalse(defaults.addAnonymous());
+        assertTrue(defaults.cachePois());
+        assertTrue(new AddPoisParametersDialog.Parameters(directory.resolve("in.gpx"), directory.resolve("out.gpx"),
+                List.of("First"), 1.5, false, false).cachePois());
         var parameters = new AddPoisParametersDialog.Parameters(directory.resolve("in.gpx"),
-                directory.resolve("out.gpx"), List.of("Second"), 2.75, true, true);
+                directory.resolve("out.gpx"), List.of("Second"), 2.75, true, true, true);
         AddPois.saveSettings(config, parameters, sources);
         Path file = directory.resolve("config.json");
         ConfigUtil.writeConfig(config, file.toString());
@@ -36,11 +39,24 @@ class AddPoisSettingsTest {
         assertEquals(parameters.sourceNames(), settings.sourceNames());
         assertEquals(parameters.margin(), settings.margin());
         assertTrue(settings.addAnonymous());
+        assertTrue(settings.cachePois());
         assertEquals("keep", restored.getString("unrelated"));
         AddPois.saveSettings(restored, new AddPoisParametersDialog.Parameters(parameters.path(),
-                parameters.outputPath(), List.of("First"), 0, false, false), sources);
+                parameters.outputPath(), List.of("First"), 0, false, false, false), sources);
         assertEquals(List.of("First"), AddPois.loadSettings(restored, sources).sourceNames());
         assertEquals(0, AddPois.loadSettings(restored, sources).margin());
         assertFalse(AddPois.loadSettings(restored, sources).addAnonymous());
+        assertFalse(AddPois.loadSettings(restored, sources).cachePois());
+    }
+
+    /** Verifies an existing settings section without a cache option uses the enabled default. */
+    @Test
+    void missingCacheSettingDefaultsToEnabled() {
+        Config config = new Config();
+        Config section = new Config();
+        section.put("addAnonymous", true);
+        config.put("AddPois", section);
+
+        assertTrue(AddPois.loadSettings(config, List.of("First")).cachePois());
     }
 }

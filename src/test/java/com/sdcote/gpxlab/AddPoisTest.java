@@ -1,9 +1,12 @@
 package com.sdcote.gpxlab;
 
+import com.sdcote.gpxlab.data.PointOfInterest;
+import com.sdcote.gpxlab.data.PointOfInterest.RepositoryException;
 import com.sdcote.gpxlab.poi.BoundingBox;
 import com.sdcote.gpxlab.poi.Poi;
 import com.sdcote.gpxlab.poi.PoiSource;
 import io.jenetics.jpx.GPX;
+import io.jenetics.jpx.WayPoint;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -14,6 +17,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -50,6 +54,11 @@ class AddPoisTest {
         assertEquals(5, GPX.read(output).getWayPoints().size());
     }
 
+    /**
+     * Verifies track input remains unchanged while a source enriches the output.
+     *
+     * @throws Exception if GPX files cannot be processed
+     */
     @Test
     void enrichesAndClosesSource(@TempDir Path dir) throws Exception {
         Path input = dir.resolve("in.gpx"), output = dir.resolve("out.gpx");
@@ -72,6 +81,11 @@ class AddPoisTest {
         assertTrue(bounds.get().west() < 20 && bounds.get().east() > 20.1);
     }
 
+    /**
+     * Verifies source failures preserve the old destination and close the source.
+     *
+     * @throws Exception if test files cannot be created or read
+     */
     @Test
     void failurePreservesDestinationAndClosesSource(@TempDir Path dir) throws Exception {
         Path input = dir.resolve("in.gpx"), output = dir.resolve("out.gpx");
@@ -91,6 +105,11 @@ class AddPoisTest {
         assertEquals(TRACK, Files.readString(input));
     }
 
+    /**
+     * Verifies missing track data and invalid options are rejected before publishing output.
+     *
+     * @throws Exception if test GPX input cannot be written
+     */
     @Test
     void rejectsMissingTracksAndInvalidParameters(@TempDir Path dir) throws Exception {
         Path input = dir.resolve("in.gpx"), output = dir.resolve("out.gpx");
@@ -100,5 +119,99 @@ class AddPoisTest {
         assertThrows(IllegalArgumentException.class, () -> AddPois.execute(input, output, false, Double.NaN,
                 List.of(() -> null), (p, s) -> {}));
         assertFalse(Files.exists(output));
+    }
+
+    /** Caches every result, including unnamed POIs, and upserts records sharing coordinates.
+     * @throws Exception if GPX processing fails
+     */
+    @Test
+    void cachesAllSourceResultsAndUpsertsDuplicates(@TempDir Path dir) throws Exception {
+        PointOfInterest.setDatabasePath(dir.resolve("poi-inventory"));
+        try {
+            Path input = dir.resolve("in.gpx"), output = dir.resolve("out.gpx");
+            Files.writeString(input, TRACK);
+            PointOfInterest.upsert(new Poi("node", 20, 10, 20, Map.of("name", "Old")));
+            Supplier<PoiSource> first = () -> new PoiSource() {
+                public List<Poi> query(BoundingBox box) { return List.of(
+                        new Poi("node", 20, 10, 20, Map.of("name", "First source")),
+                        new Poi("way", 21, 10.01, 20, Map.of())); }
+                public void close() { }
+            };
+            Supplier<PoiSource> second = () -> new PoiSource() {
+                public List<Poi> query(BoundingBox box) { return List.of(
+                        new Poi("node", 20, 10, 20, Map.of("name", "Second source")),
+                        new Poi("relation", 22, 10.02, 20, Map.of("name", "Visible"))); }
+                public void close() { }
+            };
+
+            AddPois.execute(input, output, false, 1.5, false, true,
+                    List.of(first, second), (progress, message) -> { });
+
+            assertEquals(3, PointOfInterest.count());
+            assertEquals("Second source", PointOfInterest.find(10, 20).getFirst()
+                    .waypoint().getName().orElseThrow());
+            assertTrue(PointOfInterest.find(10.01, 20).getFirst().waypoint().getName().isEmpty());
+            assertEquals("Visible", PointOfInterest.find(10.02, 20).getFirst()
+                    .waypoint().getName().orElseThrow());
+            List<WayPoint> waypoints = GPX.read(output).getWayPoints();
+            assertEquals(4, waypoints.size());
+            assertTrue(waypoints.stream().noneMatch(point -> point.getName().isEmpty()));
+        } finally {
+            PointOfInterest.shutdown();
+        }
+    }
+
+    /** Verifies the explicit disabled option leaves the repository unchanged.
+     * @throws Exception if GPX processing fails
+     */
+    @Test
+    void disabledCachingDoesNotWriteToRepository(@TempDir Path dir) throws Exception {
+        PointOfInterest.setDatabasePath(dir.resolve("poi-inventory"));
+        try {
+            Path input = dir.resolve("in.gpx"), output = dir.resolve("out.gpx");
+            Files.writeString(input, TRACK);
+            PoiSource source = new PoiSource() {
+                public List<Poi> query(BoundingBox box) {
+                    return List.of(new Poi("node", 30, 10, 20, Map.of("name", "Uncached")));
+                }
+                public void close() { }
+            };
+
+            AddPois.execute(input, output, false, 1.5, false, false,
+                    List.of(() -> source), (progress, message) -> { });
+
+            assertEquals(0, PointOfInterest.count());
+        } finally {
+            PointOfInterest.shutdown();
+        }
+    }
+
+    /** Verifies repository failures abort publication and still close the active source.
+     * @throws Exception if test files cannot be created
+     */
+    @Test
+    void repositoryFailurePreservesDestinationAndClosesSource(@TempDir Path dir) throws Exception {
+        Path blockedParent = dir.resolve("not-a-directory");
+        Files.writeString(blockedParent, "block database directory creation");
+        PointOfInterest.setDatabasePath(blockedParent.resolve("poi-inventory"));
+        Path input = dir.resolve("in.gpx"), output = dir.resolve("out.gpx");
+        Files.writeString(input, TRACK);
+        Files.writeString(output, "original");
+        AtomicBoolean closed = new AtomicBoolean();
+        PoiSource source = new PoiSource() {
+            public List<Poi> query(BoundingBox box) {
+                return List.of(new Poi("node", 40, 10, 20, Map.of("name", "Cannot cache")));
+            }
+            public void close() { closed.set(true); }
+        };
+
+        try {
+            assertThrows(RepositoryException.class, () -> AddPois.execute(input, output, true, 1.5,
+                    false, true, List.of(() -> source), (progress, message) -> { }));
+            assertTrue(closed.get());
+            assertEquals("original", Files.readString(output));
+        } finally {
+            PointOfInterest.shutdown();
+        }
     }
 }
