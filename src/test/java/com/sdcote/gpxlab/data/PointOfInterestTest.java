@@ -3,6 +3,7 @@ package com.sdcote.gpxlab.data;
 import com.sdcote.gpxlab.data.PointOfInterest.ChangeEvent;
 import com.sdcote.gpxlab.data.PointOfInterest.ChangeType;
 import com.sdcote.gpxlab.data.PointOfInterest.Entry;
+import com.sdcote.gpxlab.data.PointOfInterest.CollectionInfo;
 import com.sdcote.gpxlab.data.PointOfInterest.RepositoryException;
 import com.sdcote.gpxlab.poi.BoundingBox;
 import com.sdcote.gpxlab.poi.Poi;
@@ -18,6 +19,7 @@ import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.ResultSet;
+import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -80,6 +82,30 @@ class PointOfInterestTest {
     }
 
     /**
+     * Adds the region column to an existing repository while preserving previously stored waypoints.
+     *
+     * @throws Exception if the simulated older schema cannot be prepared
+     */
+    @Test
+    void upgradesDatabaseMissingRegionColumn() throws Exception {
+        Entry existing = PointOfInterest.insert(waypoint(43.1, -79.9, "Existing"), "Old region");
+        PointOfInterest.shutdown();
+        String databasePath = temporaryDirectory.resolve("poi-inventory").toAbsolutePath().normalize().toString();
+        try (Connection connection = DriverManager.getConnection("jdbc:h2:file:" + databasePath, "sa", "");
+             Statement statement = connection.createStatement()) {
+            statement.execute("ALTER TABLE poi DROP COLUMN \"region\"");
+        }
+
+        Entry migrated = PointOfInterest.find(existing.id()).orElseThrow();
+        Entry inserted = PointOfInterest.insert(waypoint(44.2, -78.8, "New"), "New region");
+
+        assertNull(migrated.region());
+        assertEquals("Existing", migrated.waypoint().getName().orElseThrow());
+        assertEquals("New region", inserted.region());
+        assertEquals(2, PointOfInterest.count());
+    }
+
+    /**
      * Verifies inclusive bounding-box results, list ordering, count and delete behavior.
      */
     @Test
@@ -100,9 +126,9 @@ class PointOfInterestTest {
         assertTrue(PointOfInterest.findWithin(new BoundingBox(-2, -2, -1, -1)).isEmpty());
     }
 
-    /** Verifies lossless round-trip of all fields represented by the single-table schema. */
+    /** Verifies retained waypoint fields round-trip and removed GPX fields are not persisted. */
     @Test
-    void roundTripsEveryWaypointField() {
+    void roundTripsSupportedFieldsAndDropsUnsupportedGpxFields() {
         WayPoint waypoint = WayPoint.builder()
                 .lat(45.5).lon(-73.6).ele(123.4).time(Instant.parse("2024-05-06T07:08:09.123Z"))
                 .magvar(12.5).geoidheight(10.2).name("Observatory").cmt("comment").desc("description")
@@ -118,23 +144,23 @@ class PointOfInterestTest {
         assertEquals(waypoint.getLatitude(), restored.getLatitude());
         assertEquals(waypoint.getLongitude(), restored.getLongitude());
         assertEquals(waypoint.getElevation(), restored.getElevation());
-        assertEquals(waypoint.getTime(), restored.getTime());
-        assertEquals(waypoint.getMagneticVariation(), restored.getMagneticVariation());
-        assertEquals(waypoint.getGeoidHeight(), restored.getGeoidHeight());
         assertEquals(waypoint.getName(), restored.getName());
         assertEquals(waypoint.getComment(), restored.getComment());
         assertEquals(waypoint.getDescription(), restored.getDescription());
         assertEquals(waypoint.getSource(), restored.getSource());
-        assertEquals(waypoint.getLinks(), restored.getLinks());
         assertEquals(waypoint.getSymbol(), restored.getSymbol());
-        assertEquals(waypoint.getType(), restored.getType());
-        assertEquals(waypoint.getFix(), restored.getFix());
-        assertEquals(waypoint.getSat(), restored.getSat());
-        assertEquals(waypoint.getHdop(), restored.getHdop());
-        assertEquals(waypoint.getVdop(), restored.getVdop());
-        assertEquals(waypoint.getPdop(), restored.getPdop());
-        assertEquals(waypoint.getAgeOfGPSData(), restored.getAgeOfGPSData());
-        assertEquals(waypoint.getDGPSID(), restored.getDGPSID());
+        assertTrue(restored.getTime().isEmpty());
+        assertTrue(restored.getMagneticVariation().isEmpty());
+        assertTrue(restored.getGeoidHeight().isEmpty());
+        assertTrue(restored.getLinks().isEmpty());
+        assertTrue(restored.getType().isEmpty());
+        assertTrue(restored.getFix().isEmpty());
+        assertTrue(restored.getSat().isEmpty());
+        assertTrue(restored.getHdop().isEmpty());
+        assertTrue(restored.getVdop().isEmpty());
+        assertTrue(restored.getPdop().isEmpty());
+        assertTrue(restored.getAgeOfGPSData().isEmpty());
+        assertTrue(restored.getDGPSID().isEmpty());
         assertTrue(restored.getExtensions().isEmpty());
     }
 
@@ -220,16 +246,15 @@ class PointOfInterestTest {
     }
 
     /**
-     * Verifies the final database contains only the requested GPX columns in its single POI table.
+     * Verifies POI metadata and relationship tables are present in the initialized schema.
      *
      * @throws Exception if database metadata cannot be read
      */
     @Test
-    void createsExactlyOneTableWithTheGpxWaypointColumns() throws Exception {
+    void createsPoiAndRelationshipTablesWithMetadataColumns() throws Exception {
         assertEquals(0, PointOfInterest.count());
-        Set<String> expected = Set.of("ID", "LATITUDE", "LONGITUDE", "ELEVATION", "TIME", "MAGVAR",
-                "GEOIDHEIGHT", "NAME", "CMT", "DESC", "SRC", "LINK", "SYM", "TYPE", "FIX", "SAT",
-                "HDOP", "VDOP", "PDOP", "AGEOFDGPSDATA", "DGPSID");
+        Set<String> expected = Set.of("ID", "LATITUDE", "LONGITUDE", "ELEVATION", "NAME", "COMMENT",
+                "DESCRIPTION", "SOURCE", "SYMBOL", "REGION", "CREATED_AT", "MODIFIED_AT");
         Set<String> columns = new HashSet<>();
         Set<String> tables = new HashSet<>();
         try (Connection connection = DriverManager.getConnection(databaseUrl(), "sa", "");
@@ -242,7 +267,221 @@ class PointOfInterestTest {
         }
 
         assertEquals(expected, columns);
-        assertEquals(Set.of("POI"), tables);
+        assertTrue(tables.containsAll(Set.of("POI", "POI_REPOSITORY_COLLECTIONS", "POI_REPOSITORY_TAGS",
+                "POI_REPOSITORY_COLLECTION_MEMBERSHIP", "POI_REPOSITORY_TAG_MEMBERSHIP")));
+    }
+
+    /**
+     * Renames the prior waypoint columns and drops obsolete ones without changing POI or relationship data.
+     *
+     * @throws Exception if the simulated prior schema cannot be prepared or inspected
+     */
+    @Test
+    void migratesWaypointColumnsAndPreservesExistingData() throws Exception {
+        WayPoint waypoint = WayPoint.builder().lat(42.4).lon(-71.2).ele(18.5).name("Migration waypoint")
+                .cmt("Old comment").desc("Old description").src("Old source").sym("Old symbol").build();
+        Entry inserted = PointOfInterest.insert(waypoint, "Saved region");
+        PointOfInterest.createCollection("Migration collection", "Keep this collection");
+        PointOfInterest.addToCollection(inserted.id(), "Migration collection");
+        PointOfInterest.addTag(inserted.id(), "migration-tag");
+        Entry beforeMigration = PointOfInterest.find(inserted.id()).orElseThrow();
+        PointOfInterest.shutdown();
+
+        try (Connection connection = DriverManager.getConnection(databaseUrl(), "sa", "");
+             Statement statement = connection.createStatement()) {
+            statement.execute("ALTER TABLE poi RENAME COLUMN \"comment\" TO \"cmt\"");
+            statement.execute("ALTER TABLE poi RENAME COLUMN \"description\" TO \"desc\"");
+            statement.execute("ALTER TABLE poi RENAME COLUMN \"source\" TO \"src\"");
+            statement.execute("ALTER TABLE poi RENAME COLUMN \"symbol\" TO \"sym\"");
+            statement.execute("ALTER TABLE poi ADD COLUMN \"time\" TIMESTAMP WITH TIME ZONE");
+            statement.execute("ALTER TABLE poi ADD COLUMN \"magvar\" DOUBLE PRECISION");
+            statement.execute("ALTER TABLE poi ADD COLUMN \"geoidheight\" DOUBLE PRECISION");
+            statement.execute("ALTER TABLE poi ADD COLUMN \"link\" CLOB");
+            statement.execute("ALTER TABLE poi ADD COLUMN \"type\" CLOB");
+            statement.execute("ALTER TABLE poi ADD COLUMN \"fix\" VARCHAR(16)");
+            statement.execute("ALTER TABLE poi ADD COLUMN \"sat\" INTEGER");
+            statement.execute("ALTER TABLE poi ADD COLUMN \"hdop\" DOUBLE PRECISION");
+            statement.execute("ALTER TABLE poi ADD COLUMN \"vdop\" DOUBLE PRECISION");
+            statement.execute("ALTER TABLE poi ADD COLUMN \"pdop\" DOUBLE PRECISION");
+            statement.execute("ALTER TABLE poi ADD COLUMN \"ageofdgpsdata\" DECIMAL(30, 9)");
+            statement.execute("ALTER TABLE poi ADD COLUMN \"dgpsid\" INTEGER");
+            try (var update = connection.prepareStatement("UPDATE poi SET \"cmt\" = ?, \"desc\" = ?, "
+                    + "\"src\" = ?, \"sym\" = ?, \"time\" = CURRENT_TIMESTAMP, \"magvar\" = 1.5, "
+                    + "\"geoidheight\" = 2.5, \"link\" = 'obsolete', \"type\" = 'obsolete', "
+                    + "\"fix\" = '3d', \"sat\" = 4, \"hdop\" = 0.1, \"vdop\" = 0.2, "
+                    + "\"pdop\" = 0.3, \"ageofdgpsdata\" = 1.25, \"dgpsid\" = 12 WHERE \"id\" = ?")) {
+                update.setString(1, "Comment with café and 猫");
+                update.setString(2, "");
+                update.setNull(3, java.sql.Types.CLOB);
+                update.setString(4, "Symbol 🏕");
+                update.setLong(5, inserted.id());
+                assertEquals(1, update.executeUpdate());
+            }
+        }
+
+        Entry migrated = PointOfInterest.find(inserted.id()).orElseThrow();
+        assertEquals(inserted.id(), migrated.id());
+        assertEquals("Comment with café and 猫", migrated.waypoint().getComment().orElseThrow());
+        assertEquals("", migrated.waypoint().getDescription().orElseThrow());
+        assertTrue(migrated.waypoint().getSource().isEmpty());
+        assertEquals("Symbol 🏕", migrated.waypoint().getSymbol().orElseThrow());
+        assertEquals(beforeMigration.createdAt(), migrated.createdAt());
+        assertEquals(beforeMigration.modifiedAt(), migrated.modifiedAt());
+        assertEquals("Saved region", migrated.region());
+        assertEquals(List.of("Migration collection"), PointOfInterest.collectionsFor(inserted.id()).stream()
+                .map(CollectionInfo::name).toList());
+        assertEquals(List.of("migration-tag"), PointOfInterest.tagsFor(inserted.id()));
+
+        Set<String> columns = new HashSet<>();
+        try (Connection connection = DriverManager.getConnection(databaseUrl(), "sa", "");
+             ResultSet columnRows = connection.getMetaData().getColumns(null, "PUBLIC", "POI", "%")) {
+            while (columnRows.next()) columns.add(columnRows.getString("COLUMN_NAME").toUpperCase());
+        }
+        assertEquals(Set.of("ID", "LATITUDE", "LONGITUDE", "ELEVATION", "NAME", "COMMENT", "DESCRIPTION",
+                "SOURCE", "SYMBOL", "REGION", "CREATED_AT", "MODIFIED_AT"), columns);
+
+        PointOfInterest.shutdown();
+        Entry reopened = PointOfInterest.find(inserted.id()).orElseThrow();
+        assertEquals("Comment with café and 猫", reopened.waypoint().getComment().orElseThrow());
+        assertEquals(List.of("migration-tag"), PointOfInterest.tagsFor(inserted.id()));
+    }
+
+    /** Verifies initialization safely resumes after some renames and column drops have committed. */
+    @Test
+    void resumesPartiallyAppliedColumnMigration() throws Exception {
+        Entry inserted = PointOfInterest.insert(WayPoint.builder().lat(10).lon(20).name("Partial")
+                .cmt("Keep comment").desc("Keep description").src("Keep source").sym("Keep symbol").build());
+        PointOfInterest.shutdown();
+        try (Connection connection = DriverManager.getConnection(databaseUrl(), "sa", "");
+             Statement statement = connection.createStatement()) {
+            statement.execute("ALTER TABLE poi RENAME COLUMN \"comment\" TO \"cmt\"");
+            statement.execute("ALTER TABLE poi RENAME COLUMN \"source\" TO \"src\"");
+            statement.execute("ALTER TABLE poi ADD COLUMN \"time\" TIMESTAMP WITH TIME ZONE");
+            statement.execute("ALTER TABLE poi DROP COLUMN \"time\"");
+        }
+
+        Entry resumed = PointOfInterest.find(inserted.id()).orElseThrow();
+        assertEquals("Keep comment", resumed.waypoint().getComment().orElseThrow());
+        assertEquals("Keep description", resumed.waypoint().getDescription().orElseThrow());
+        assertEquals("Keep source", resumed.waypoint().getSource().orElseThrow());
+        assertEquals("Keep symbol", resumed.waypoint().getSymbol().orElseThrow());
+    }
+
+    /** Verifies conflicting old and new names are rejected before migration DDL changes the table. */
+    @Test
+    void rejectsConflictingColumnNamesWithoutChangingSchema() throws Exception {
+        try (Connection connection = DriverManager.getConnection(databaseUrl(), "sa", "");
+             Statement statement = connection.createStatement()) {
+            statement.execute("CREATE TABLE poi (\"id\" BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, "
+                    + "\"latitude\" DOUBLE PRECISION NOT NULL, \"longitude\" DOUBLE PRECISION NOT NULL, "
+                    + "\"cmt\" CLOB, \"comment\" CLOB, \"time\" TIMESTAMP WITH TIME ZONE)");
+            statement.execute("INSERT INTO poi (\"latitude\", \"longitude\", \"cmt\", \"comment\") "
+                    + "VALUES (1, 2, 'old', 'new')");
+        }
+
+        assertThrows(RepositoryException.class, PointOfInterest::findAll);
+
+        Set<String> columns = new HashSet<>();
+        try (Connection connection = DriverManager.getConnection(databaseUrl(), "sa", "");
+             ResultSet columnRows = connection.getMetaData().getColumns(null, "PUBLIC", "POI", "%")) {
+            while (columnRows.next()) columns.add(columnRows.getString("COLUMN_NAME").toUpperCase());
+        }
+        assertTrue(columns.containsAll(Set.of("CMT", "COMMENT", "TIME")));
+        assertFalse(columns.contains("REGION"));
+    }
+
+    /** Verifies metadata, all-of filtering, relationship lifecycle and modification timestamps. */
+    @Test
+    void managesCollectionsTagsSymbolsAndTimestamps() throws Exception {
+        WayPoint waypoint = WayPoint.builder().lat(41.2).lon(-82.4).name("Fishing access")
+                .desc("Quiet bank access").src("Personal survey").sym("Fishing Area").build();
+        Entry personal = PointOfInterest.insert(waypoint);
+        Entry other = PointOfInterest.insert(waypoint(42, -81, "Other access"));
+        assertEquals("Personal survey", personal.waypoint().getSource().orElseThrow());
+        assertEquals("Fishing Area", personal.waypoint().getSymbol().orElseThrow());
+        assertNotNull(personal.createdAt());
+        assertEquals(personal.createdAt(), personal.modifiedAt());
+
+        CollectionInfo fishing = PointOfInterest.createCollection("Fishing", "My personal fishing spots");
+        assertEquals("My personal fishing spots", fishing.description());
+        assertEquals(fishing, PointOfInterest.findCollections().getFirst());
+        assertTrue(PointOfInterest.updateCollection("Fishing", "Fishing", "Curated Ohio spots").isPresent());
+        List<ChangeEvent> relationshipChanges = new ArrayList<>();
+        Consumer<ChangeEvent> observer = relationshipChanges::add;
+        PointOfInterest.addObserver(observer);
+        try {
+            PointOfInterest.addToCollection(personal.id(), "Fishing");
+            PointOfInterest.addToCollection(personal.id(), "Fishing");
+            PointOfInterest.addToCollection(other.id(), "Fishing");
+            PointOfInterest.addTag(personal.id(), "Personal");
+            PointOfInterest.addTag(personal.id(), "Personal");
+            PointOfInterest.addTag(personal.id(), "Ohio");
+            PointOfInterest.addTag(personal.id(), "Fly");
+            PointOfInterest.addTag(other.id(), "Ohio");
+
+            assertEquals(List.of("Fishing"), PointOfInterest.collectionsFor(personal.id()).stream()
+                    .map(CollectionInfo::name).toList());
+            assertEquals(List.of("Fly", "Ohio", "Personal"), PointOfInterest.tagsFor(personal.id()));
+            assertEquals(List.of(personal.id()), PointOfInterest.findByTagsAndCollections(
+                    List.of("Personal", "Ohio", "Fly"), List.of("Fishing")).stream().map(Entry::id).toList());
+            assertEquals(List.of(personal.id(), other.id()), PointOfInterest.findByTags(List.of("Ohio"))
+                    .stream().map(Entry::id).toList());
+            assertEquals(2, PointOfInterest.findByCollections(List.of("Fishing")).size());
+            assertEquals(2, PointOfInterest.findByTagsAndCollections(List.of(), List.of()).size());
+            assertTrue(PointOfInterest.findByTags(List.of("Personal", "missing")).isEmpty());
+            assertTrue(PointOfInterest.findByTags(List.of("personal")).isEmpty());
+            assertThrows(IllegalArgumentException.class, () -> PointOfInterest.findByTags(List.of(" ")));
+
+            Thread.sleep(10);
+            Entry symbolUpdated = PointOfInterest.updateSymbol(personal.id(), "Campground").orElseThrow();
+            assertEquals("Campground", symbolUpdated.waypoint().getSymbol().orElseThrow());
+            assertEquals(personal.createdAt(), symbolUpdated.createdAt());
+            assertTrue(symbolUpdated.modifiedAt().isAfter(personal.modifiedAt()));
+            assertTrue(PointOfInterest.removeTag(personal.id(), "Fly"));
+            assertFalse(PointOfInterest.removeTag(personal.id(), "Fly"));
+            assertTrue(PointOfInterest.deleteCollection("Fishing"));
+            assertTrue(PointOfInterest.collectionsFor(personal.id()).isEmpty());
+            assertFalse(PointOfInterest.deleteCollection("Fishing"));
+        } finally {
+            PointOfInterest.removeObserver(observer);
+        }
+        assertEquals(10, relationshipChanges.size());
+        assertTrue(relationshipChanges.stream().allMatch(event -> event.type() == ChangeType.UPDATE));
+    }
+
+    /** Verifies upgrading the previous waypoint schema fills metadata and preserves supported fields. */
+    @Test
+    void addsMetadataTimestampsToExistingWaypointRows() throws Exception {
+        try (Connection connection = DriverManager.getConnection(databaseUrl(), "sa", "");
+             var statement = connection.createStatement()) {
+            statement.execute("CREATE TABLE poi (\"id\" BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, "
+                    + "\"latitude\" DOUBLE PRECISION NOT NULL, \"longitude\" DOUBLE PRECISION NOT NULL, "
+                    + "\"elevation\" DOUBLE PRECISION, \"time\" TIMESTAMP WITH TIME ZONE, "
+                    + "\"magvar\" DOUBLE PRECISION, \"geoidheight\" DOUBLE PRECISION, \"name\" CLOB, "
+                    + "\"cmt\" CLOB, \"desc\" CLOB, \"src\" CLOB, \"link\" CLOB, \"sym\" CLOB, "
+                    + "\"type\" CLOB, \"fix\" VARCHAR(16), \"sat\" INTEGER, \"hdop\" DOUBLE PRECISION, "
+                    + "\"vdop\" DOUBLE PRECISION, \"pdop\" DOUBLE PRECISION, "
+                    + "\"ageofdgpsdata\" DECIMAL(30, 9), \"dgpsid\" INTEGER)");
+        }
+        try (Connection connection = DriverManager.getConnection(databaseUrl(), "sa", "");
+             var statement = connection.prepareStatement("INSERT INTO poi (\"latitude\", \"longitude\", "
+                     + "\"time\", \"name\", \"desc\", \"src\") VALUES (?, ?, ?, ?, ?, ?)")) {
+            statement.setDouble(1, 41.5);
+            statement.setDouble(2, -82.6);
+            statement.setObject(3, java.time.OffsetDateTime.parse("2000-01-02T03:04:05Z"));
+            statement.setString(4, "Existing row");
+            statement.setString(5, "Preserved description");
+            statement.setString(6, "Old survey");
+            statement.executeUpdate();
+        }
+
+        Entry upgraded = PointOfInterest.findAll().getFirst();
+        assertEquals("Existing row", upgraded.waypoint().getName().orElseThrow());
+        assertEquals("Preserved description", upgraded.waypoint().getDescription().orElseThrow());
+        assertEquals("Old survey", upgraded.waypoint().getSource().orElseThrow());
+        assertTrue(upgraded.waypoint().getTime().isEmpty());
+        assertTrue(upgraded.createdAt().isAfter(Instant.parse("2000-01-02T03:04:05Z")));
+        assertFalse(upgraded.modifiedAt().isBefore(upgraded.createdAt()));
     }
 
     /** Verifies a northwest/southeast box can cross the antimeridian and includes both boundaries. */
@@ -257,12 +496,12 @@ class PointOfInterestTest {
     }
 
     /**
-     * Migrates waypoint XML into the GPX columns and removes the old tag and unrelated tables.
+     * Migrates waypoint XML while preserving legacy tag and unrelated tables.
      *
      * @throws Exception if the legacy database cannot be prepared or read
      */
     @Test
-    void migratesLegacyRecordsAndDropsOtherTables() throws Exception {
+    void migratesLegacyRecordsAndPreservesOtherTables() throws Exception {
         WayPoint legacyWaypoint = WayPoint.builder().lat(12.5).lon(-45.25).ele(78.9)
                 .time(Instant.parse("2025-01-02T03:04:05Z")).name("Migrated waypoint")
                 .cmt("legacy comment").ageofdgpsdata(Duration.ofSeconds(1)).build();
@@ -293,13 +532,19 @@ class PointOfInterestTest {
         Entry migrated = PointOfInterest.findAll().getFirst();
         assertTrue(migrated.id() > 0);
         assertEquals("Migrated waypoint", migrated.waypoint().getName().orElseThrow());
-        assertEquals(Duration.ofMillis(1250), migrated.waypoint().getAgeOfGPSData().orElseThrow());
+        assertEquals("legacy comment", migrated.waypoint().getComment().orElseThrow());
+        assertTrue(migrated.waypoint().getTime().isEmpty());
+        assertTrue(migrated.waypoint().getAgeOfGPSData().isEmpty());
         assertEquals(1, PointOfInterest.count());
         try (Connection connection = DriverManager.getConnection(databaseUrl(), "sa", "");
              ResultSet tables = connection.getMetaData().getTables(null, "PUBLIC", "%", new String[]{"TABLE"})) {
             List<String> names = new ArrayList<>();
             while (tables.next()) names.add(tables.getString("TABLE_NAME"));
-            assertEquals(List.of("POI"), names);
+            assertTrue(names.containsAll(List.of("POI", "POI_REPOSITORY_COLLECTIONS", "POI_REPOSITORY_TAGS",
+                    "POI_REPOSITORY_COLLECTION_MEMBERSHIP", "POI_REPOSITORY_TAG_MEMBERSHIP", "POI_TAG",
+                    "UNRELATED_DATA")));
+            assertFalse(names.contains("POI_LEGACY"));
+            assertFalse(names.contains("POI_MIGRATION_STAGE"));
         }
     }
 

@@ -6,13 +6,8 @@ import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import coyote.commons.log.Log;
 import io.jenetics.jpx.GPX;
-import io.jenetics.jpx.Link;
 import io.jenetics.jpx.WayPoint;
 
-import java.math.BigDecimal;
-import java.math.RoundingMode;
-import java.nio.charset.Charset;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
@@ -21,13 +16,16 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Types;
-import java.time.Duration;
+import java.time.Instant;
 import java.time.OffsetDateTime;
-import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
 import java.util.regex.Matcher;
@@ -35,50 +33,69 @@ import java.util.regex.Pattern;
 
 /**
  * Static repository for GPX 1.1 waypoints stored in an embedded H2 database. Each waypoint has a
- * database-generated ID and one row containing all standard {@code wptType} fields. The file database
- * defaults to {@code ./db/PointOfInterest}.
+ * database-generated ID and one row containing coordinates, elevation, name, comment, description, source,
+ * and symbol. The file database defaults to {@code ./db/PointOfInterest}.
  */
 public abstract class PointOfInterest {
     private static final String DATABASE_NAME = "PointOfInterest";
     private static final String JDBC_URL_PREFIX = "jdbc:h2:file:";
     private static final String JDBC_URL_OPTIONS = ";AUTO_SERVER=TRUE";
     private static final String POI_TABLE = "poi";
+    private static final String COLLECTION_TABLE = "poi_repository_collections";
+    private static final String TAG_TABLE = "poi_repository_tags";
+    private static final String COLLECTION_MEMBERSHIP_TABLE = "poi_repository_collection_membership";
+    private static final String TAG_MEMBERSHIP_TABLE = "poi_repository_tag_membership";
+    private static final Map<String, String> LEGACY_COLUMN_RENAMES = Map.of(
+            "CMT", "COMMENT", "DESC", "DESCRIPTION", "SRC", "SOURCE", "SYM", "SYMBOL");
+    private static final List<String> REMOVED_WAYPOINT_COLUMNS = List.of("TIME", "MAGVAR", "GEOIDHEIGHT", "LINK",
+            "TYPE", "FIX", "SAT", "HDOP", "VDOP", "PDOP", "AGEOFDGPSDATA", "DGPSID");
+    private static final Set<String> RECOGNIZED_POI_COLUMNS = Set.of("ID", "LATITUDE", "LONGITUDE", "ELEVATION",
+            "NAME", "CMT", "DESC", "SRC", "SYM", "COMMENT", "DESCRIPTION", "SOURCE", "SYMBOL", "TIME",
+            "MAGVAR", "GEOIDHEIGHT", "LINK", "TYPE", "FIX", "SAT", "HDOP", "VDOP", "PDOP",
+            "AGEOFDGPSDATA", "DGPSID", "REGION", "CREATED_AT", "MODIFIED_AT");
     private static final String CREATE_POI_TABLE = "CREATE TABLE IF NOT EXISTS " + POI_TABLE + " ("
             + "\"id\" BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, "
             + "\"latitude\" DOUBLE PRECISION NOT NULL CHECK (\"latitude\" BETWEEN -90 AND 90), "
             + "\"longitude\" DOUBLE PRECISION NOT NULL CHECK (\"longitude\" BETWEEN -180 AND 180), "
-            + "\"elevation\" DOUBLE PRECISION, \"time\" TIMESTAMP WITH TIME ZONE, "
-            + "\"magvar\" DOUBLE PRECISION, \"geoidheight\" DOUBLE PRECISION, \"name\" CLOB, "
-            + "\"cmt\" CLOB, \"desc\" CLOB, \"src\" CLOB, \"link\" CLOB, \"sym\" CLOB, "
-            + "\"type\" CLOB, \"fix\" VARCHAR(16), \"sat\" INTEGER, \"hdop\" DOUBLE PRECISION, "
-            + "\"vdop\" DOUBLE PRECISION, \"pdop\" DOUBLE PRECISION, \"ageofdgpsdata\" DECIMAL(30, 9), "
-            + "\"dgpsid\" INTEGER)";
-    private static final String CREATE_COORDINATE_INDEX = "CREATE INDEX IF NOT EXISTS idx_poi_coordinates ON "
-            + POI_TABLE + " (\"latitude\", \"longitude\")";
+            + "\"elevation\" DOUBLE PRECISION, \"name\" CLOB, \"comment\" CLOB, "
+            + "\"description\" CLOB, \"source\" CLOB, \"symbol\" CLOB, \"region\" CLOB, "
+            + "\"created_at\" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP, "
+            + "\"modified_at\" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP)";
+    private static final String CREATE_COORDINATE_INDEX =
+            "CREATE INDEX IF NOT EXISTS idx_poi_repository_coordinates ON "
+                    + POI_TABLE + " (\"latitude\", \"longitude\")";
+    private static final String CREATE_COLLECTION_TABLE = "CREATE TABLE IF NOT EXISTS " + COLLECTION_TABLE + " ("
+            + "collection_id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, "
+            + "name VARCHAR(512) NOT NULL UNIQUE, description CLOB)";
+    private static final String CREATE_TAG_TABLE = "CREATE TABLE IF NOT EXISTS " + TAG_TABLE + " ("
+            + "tag_id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, name VARCHAR(512) NOT NULL UNIQUE)";
+    private static final String CREATE_COLLECTION_MEMBERSHIP_TABLE = "CREATE TABLE IF NOT EXISTS "
+            + COLLECTION_MEMBERSHIP_TABLE + " (poi_id BIGINT NOT NULL, collection_id BIGINT NOT NULL, "
+            + "PRIMARY KEY (poi_id, collection_id), FOREIGN KEY (poi_id) REFERENCES " + POI_TABLE
+            + " (\"id\") ON DELETE CASCADE, FOREIGN KEY (collection_id) REFERENCES " + COLLECTION_TABLE
+            + " (collection_id) ON DELETE CASCADE)";
+    private static final String CREATE_TAG_MEMBERSHIP_TABLE = "CREATE TABLE IF NOT EXISTS "
+            + TAG_MEMBERSHIP_TABLE + " (poi_id BIGINT NOT NULL, tag_id BIGINT NOT NULL, "
+            + "PRIMARY KEY (poi_id, tag_id), FOREIGN KEY (poi_id) REFERENCES " + POI_TABLE
+            + " (\"id\") ON DELETE CASCADE, FOREIGN KEY (tag_id) REFERENCES " + TAG_TABLE
+            + " (tag_id) ON DELETE CASCADE)";
     private static final String CREATE_MIGRATION_TABLE = "CREATE TABLE IF NOT EXISTS poi_migration_stage ("
             + "element_type VARCHAR(16) NOT NULL, osm_id BIGINT NOT NULL, latitude DOUBLE PRECISION NOT NULL, "
             + "longitude DOUBLE PRECISION NOT NULL, waypoint_xml CLOB NOT NULL, imported_id BIGINT, "
             + "PRIMARY KEY (element_type, osm_id))";
     private static final String WAYPOINT_COLUMNS = "\"id\", \"latitude\", \"longitude\", \"elevation\", "
-            + "\"time\", \"magvar\", \"geoidheight\", \"name\", \"cmt\", \"desc\", \"src\", "
-            + "\"link\", \"sym\", \"type\", \"fix\", \"sat\", \"hdop\", \"vdop\", \"pdop\", "
-            + "\"ageofdgpsdata\", \"dgpsid\"";
+            + "\"name\", \"comment\", \"description\", \"source\", \"symbol\"";
+    private static final String ENTRY_COLUMNS = WAYPOINT_COLUMNS + ", \"region\", \"created_at\", \"modified_at\"";
     private static final String INSERT_WAYPOINT = "INSERT INTO " + POI_TABLE + " ("
-            + WAYPOINT_COLUMNS.substring(WAYPOINT_COLUMNS.indexOf(',') + 1) + ") VALUES ("
-            + "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+            + WAYPOINT_COLUMNS.substring(WAYPOINT_COLUMNS.indexOf(',') + 1) + ", \"region\") VALUES ("
+            + "?, ?, ?, ?, ?, ?, ?, ?, ?)";
     private static final String UPDATE_WAYPOINT = "UPDATE " + POI_TABLE + " SET "
-            + "\"latitude\" = ?, \"longitude\" = ?, \"elevation\" = ?, \"time\" = ?, "
-            + "\"magvar\" = ?, \"geoidheight\" = ?, \"name\" = ?, \"cmt\" = ?, \"desc\" = ?, "
-            + "\"src\" = ?, \"link\" = ?, \"sym\" = ?, \"type\" = ?, \"fix\" = ?, \"sat\" = ?, "
-            + "\"hdop\" = ?, \"vdop\" = ?, \"pdop\" = ?, \"ageofdgpsdata\" = ?, \"dgpsid\" = ? "
+            + "\"latitude\" = ?, \"longitude\" = ?, \"elevation\" = ?, \"name\" = ?, "
+            + "\"comment\" = ?, \"description\" = ?, \"source\" = ?, \"symbol\" = ?, "
+            + "\"modified_at\" = CURRENT_TIMESTAMP "
             + "WHERE \"id\" = ?";
-    private static final String LINK_ENCODING_VERSION = "v1";
-    private static final String NULL_LINK_PART = "~";
-    private static final java.util.Base64.Encoder LINK_ENCODER = java.util.Base64.getUrlEncoder().withoutPadding();
-    private static final java.util.Base64.Decoder LINK_DECODER = java.util.Base64.getUrlDecoder();
-    private static final Charset UTF_8 = StandardCharsets.UTF_8;
     private static final Pattern AGE_OF_DGPS_DATA_ELEMENT =
-            Pattern.compile("<ageofdgpsdata>\\s*([^<]*)\\s*</ageofdgpsdata>");
+            Pattern.compile("<ageofdgpsdata>\\s*[^<]*\\s*</ageofdgpsdata>");
     private static final Object DATA_SOURCE_LOCK = new Object();
     private static final CopyOnWriteArrayList<Consumer<ChangeEvent>> OBSERVERS = new CopyOnWriteArrayList<>();
     private static volatile Path databaseFile = Path.of("db", DATABASE_NAME);
@@ -150,9 +167,24 @@ public abstract class PointOfInterest {
      * @throws RepositoryException if a database operation fails
      */
     public static Entry insert(WayPoint waypoint) {
+        return insert(waypoint, null);
+    }
+
+    /**
+     * Inserts a new waypoint with an optional region. Its database identifier is generated automatically.
+     *
+     * @param waypoint GPX waypoint to store
+     * @param region optional region name assigned to the waypoint
+     * @return the inserted record and its generated identifier
+     * @throws NullPointerException if {@code waypoint} is null
+     * @throws RepositoryException if a database operation fails
+     */
+    public static Entry insert(WayPoint waypoint, String region) {
         validateWaypoint(waypoint);
-        Entry entry = executeTransaction("insert POI waypoint", connection ->
-                new Entry(insertWaypoint(connection, waypoint), waypoint));
+        Entry entry = executeTransaction("insert POI waypoint", connection -> {
+            long id = insertWaypoint(connection, waypoint, region);
+            return find(connection, id);
+        });
         notifyObservers(new ChangeEvent(ChangeType.UPSERT, entry));
         return entry;
     }
@@ -173,10 +205,35 @@ public abstract class PointOfInterest {
         Entry entry = executeTransaction("update POI waypoint " + id, connection -> {
             try (PreparedStatement statement = connection.prepareStatement(UPDATE_WAYPOINT)) {
                 bindWaypoint(statement, waypoint, 1);
-                statement.setLong(21, id);
+                statement.setLong(9, id);
                 if (statement.executeUpdate() == 0) return null;
             }
-            return new Entry(id, waypoint);
+            return find(connection, id);
+        });
+        if (entry == null) return Optional.empty();
+        notifyObservers(new ChangeEvent(ChangeType.UPDATE, entry));
+        return Optional.of(entry);
+    }
+
+    /**
+     * Assigns or clears the Garmin symbol name for a stored waypoint.
+     *
+     * @param id positive POI identifier
+     * @param symbol Garmin symbol name, or {@code null} to clear it
+     * @return the updated record, or empty when no record has that identifier
+     * @throws IllegalArgumentException if {@code id} is not positive
+     * @throws RepositoryException if a database operation fails
+     */
+    public static Optional<Entry> updateSymbol(long id, String symbol) {
+        validateId(id);
+        Entry entry = executeTransaction("update POI symbol " + id, connection -> {
+            try (PreparedStatement statement = connection.prepareStatement("UPDATE " + POI_TABLE
+                    + " SET \"symbol\" = ?, \"modified_at\" = CURRENT_TIMESTAMP WHERE \"id\" = ?")) {
+                bindNullableString(statement, 1, symbol);
+                statement.setLong(2, id);
+                if (statement.executeUpdate() == 0) return null;
+            }
+            return find(connection, id);
         });
         if (entry == null) return Optional.empty();
         notifyObservers(new ChangeEvent(ChangeType.UPDATE, entry));
@@ -195,7 +252,7 @@ public abstract class PointOfInterest {
         validateId(id);
         return executeRead("find POI " + id, connection -> {
             try (PreparedStatement statement = connection.prepareStatement(
-                    "SELECT " + WAYPOINT_COLUMNS + " FROM " + POI_TABLE + " WHERE \"id\" = ?")) {
+                    "SELECT " + ENTRY_COLUMNS + " FROM " + POI_TABLE + " WHERE \"id\" = ?")) {
                 statement.setLong(1, id);
                 try (ResultSet result = statement.executeQuery()) {
                     return result.next() ? Optional.of(entryFrom(result)) : Optional.empty();
@@ -217,7 +274,7 @@ public abstract class PointOfInterest {
     public static List<Entry> find(double latitude, double longitude) {
         validateCoordinates(latitude, longitude);
         return executeRead("find POIs at coordinates", connection -> selectEntries(connection,
-                "SELECT " + WAYPOINT_COLUMNS + " FROM " + POI_TABLE
+                "SELECT " + ENTRY_COLUMNS + " FROM " + POI_TABLE
                         + " WHERE \"latitude\" = ? AND \"longitude\" = ? ORDER BY \"id\"", statement -> {
                     statement.setDouble(1, latitude);
                     statement.setDouble(2, longitude);
@@ -232,7 +289,297 @@ public abstract class PointOfInterest {
      */
     public static List<Entry> findAll() {
         return executeRead("list POIs", connection -> selectEntries(connection,
-                "SELECT " + WAYPOINT_COLUMNS + " FROM " + POI_TABLE + " ORDER BY \"id\"", statement -> { }));
+                "SELECT " + ENTRY_COLUMNS + " FROM " + POI_TABLE + " ORDER BY \"id\"", statement -> { }));
+    }
+
+    /**
+     * Creates a named collection for curated waypoints.
+     *
+     * @param name unique collection name
+     * @param description optional description of the collection
+     * @return the persisted collection
+     * @throws IllegalArgumentException if the name is blank or exceeds the supported length
+     * @throws NullPointerException if {@code name} is null
+     * @throws RepositoryException if a collection with that name exists or storage fails
+     */
+    public static CollectionInfo createCollection(String name, String description) {
+        validateName(name, "collection");
+        return executeTransaction("create POI collection", connection -> {
+            try (PreparedStatement statement = connection.prepareStatement(
+                    "INSERT INTO " + COLLECTION_TABLE + " (name, description) VALUES (?, ?)")) {
+                statement.setString(1, name);
+                bindNullableString(statement, 2, description);
+                statement.executeUpdate();
+            }
+            return findCollection(connection, name);
+        });
+    }
+
+    /**
+     * Renames a collection and/or replaces its description.
+     *
+     * @param currentName current exact collection name
+     * @param name replacement collection name
+     * @param description replacement description, or {@code null} to clear it
+     * @return the updated collection, or empty when the current name does not exist
+     * @throws IllegalArgumentException if either name is blank or exceeds the supported length
+     * @throws NullPointerException if either name is null
+     * @throws RepositoryException if storage fails or the new name is already in use
+     */
+    public static Optional<CollectionInfo> updateCollection(String currentName, String name, String description) {
+        validateName(currentName, "collection");
+        validateName(name, "collection");
+        return executeTransaction("update POI collection", connection -> {
+            try (PreparedStatement statement = connection.prepareStatement("UPDATE " + COLLECTION_TABLE
+                    + " SET name = ?, description = ? WHERE name = ?")) {
+                statement.setString(1, name);
+                bindNullableString(statement, 2, description);
+                statement.setString(3, currentName);
+                if (statement.executeUpdate() == 0) return Optional.empty();
+            }
+            return Optional.of(findCollection(connection, name));
+        });
+    }
+
+    /**
+     * Lists all named collections in exact name order.
+     *
+     * @return immutable collection list
+     * @throws RepositoryException if a database operation fails
+     */
+    public static List<CollectionInfo> findCollections() {
+        return executeRead("list POI collections", PointOfInterest::selectCollections);
+    }
+
+    /**
+     * Deletes a collection and its memberships, updating and notifying all affected POIs.
+     *
+     * @param name exact collection name
+     * @return whether the collection existed and was deleted
+     * @throws IllegalArgumentException if the name is blank or exceeds the supported length
+     * @throws NullPointerException if {@code name} is null
+     * @throws RepositoryException if a database operation fails
+     */
+    public static boolean deleteCollection(String name) {
+        validateName(name, "collection");
+        List<Entry> changed = executeTransaction("delete POI collection", connection -> {
+            try (PreparedStatement statement = connection.prepareStatement("UPDATE " + POI_TABLE
+                    + " SET \"modified_at\" = CURRENT_TIMESTAMP WHERE \"id\" IN (SELECT poi_id FROM "
+                    + COLLECTION_MEMBERSHIP_TABLE + " WHERE collection_id = (SELECT collection_id FROM "
+                    + COLLECTION_TABLE + " WHERE name = ?))")) {
+                statement.setString(1, name);
+                statement.executeUpdate();
+            }
+            List<Entry> entries = selectEntries(connection, "SELECT " + ENTRY_COLUMNS + " FROM " + POI_TABLE
+                    + " WHERE \"id\" IN (SELECT poi_id FROM " + COLLECTION_MEMBERSHIP_TABLE
+                    + " WHERE collection_id = (SELECT collection_id FROM " + COLLECTION_TABLE
+                    + " WHERE name = ?)) ORDER BY \"id\"", statement -> statement.setString(1, name));
+            try (PreparedStatement statement = connection.prepareStatement(
+                    "DELETE FROM " + COLLECTION_TABLE + " WHERE name = ?")) {
+                statement.setString(1, name);
+                if (statement.executeUpdate() == 0) return null;
+            }
+            return entries;
+        });
+        if (changed == null) return false;
+        changed.forEach(entry -> notifyObservers(new ChangeEvent(ChangeType.UPDATE, entry)));
+        return true;
+    }
+
+    /**
+     * Adds a POI to the named collection. Repeating an existing assignment has no effect.
+     *
+     * @param id positive POI identifier
+     * @param collectionName exact collection name
+     * @throws IllegalArgumentException if the ID is invalid, the POI is missing, or the collection is missing
+     * @throws NullPointerException if {@code collectionName} is null
+     * @throws RepositoryException if a database operation fails
+     */
+    public static void addToCollection(long id, String collectionName) {
+        notifyRelationshipChange(id, "add POI to collection", connection -> {
+            long collectionId = requireCollectionId(connection, collectionName);
+            requirePoi(connection, id);
+            if (relationExists(connection, COLLECTION_MEMBERSHIP_TABLE, "collection_id", collectionId, id)) {
+                return null;
+            }
+            insertRelation(connection, COLLECTION_MEMBERSHIP_TABLE, "collection_id", collectionId, id);
+            updateModifiedAt(connection, id);
+            return find(connection, id);
+        });
+    }
+
+    /**
+     * Removes a POI from the named collection.
+     *
+     * @param id positive POI identifier
+     * @param collectionName exact collection name
+     * @return whether a membership was removed
+     * @throws IllegalArgumentException if the ID is invalid or the collection name is invalid
+     * @throws NullPointerException if {@code collectionName} is null
+     * @throws RepositoryException if a database operation fails
+     */
+    public static boolean removeFromCollection(long id, String collectionName) {
+        validateId(id);
+        validateName(collectionName, "collection");
+        Entry changed = executeTransaction("remove POI from collection", connection -> {
+            try (PreparedStatement statement = connection.prepareStatement("DELETE FROM "
+                    + COLLECTION_MEMBERSHIP_TABLE + " WHERE poi_id = ? AND collection_id = (SELECT collection_id FROM "
+                    + COLLECTION_TABLE + " WHERE name = ?)")) {
+                statement.setLong(1, id);
+                statement.setString(2, collectionName);
+                if (statement.executeUpdate() == 0) return null;
+            }
+            updateModifiedAt(connection, id);
+            return find(connection, id);
+        });
+        if (changed == null) return false;
+        notifyObservers(new ChangeEvent(ChangeType.UPDATE, changed));
+        return true;
+    }
+
+    /**
+     * Lists a POI's collection memberships in collection-name order.
+     *
+     * @param id positive POI identifier
+     * @return immutable collection list
+     * @throws IllegalArgumentException if the ID is invalid
+     * @throws RepositoryException if a database operation fails
+     */
+    public static List<CollectionInfo> collectionsFor(long id) {
+        validateId(id);
+        return executeRead("list POI collections", connection -> selectCollections(connection,
+                "SELECT c.name, c.description FROM " + COLLECTION_TABLE + " c JOIN "
+                        + COLLECTION_MEMBERSHIP_TABLE + " m ON m.collection_id = c.collection_id "
+                        + "WHERE m.poi_id = ? ORDER BY c.name", statement -> statement.setLong(1, id)));
+    }
+
+    /**
+     * Adds a tag to a POI, creating the tag name when needed. Repeating an assignment has no effect.
+     *
+     * @param id positive POI identifier
+     * @param tagName exact tag name
+     * @throws IllegalArgumentException if the ID is invalid or the POI is missing
+     * @throws NullPointerException if {@code tagName} is null
+     * @throws RepositoryException if a database operation fails
+     */
+    public static void addTag(long id, String tagName) {
+        notifyRelationshipChange(id, "add POI tag", connection -> {
+            validateName(tagName, "tag");
+            requirePoi(connection, id);
+            long tagId = ensureTag(connection, tagName);
+            if (relationExists(connection, TAG_MEMBERSHIP_TABLE, "tag_id", tagId, id)) return null;
+            insertRelation(connection, TAG_MEMBERSHIP_TABLE, "tag_id", tagId, id);
+            updateModifiedAt(connection, id);
+            return find(connection, id);
+        });
+    }
+
+    /**
+     * Removes a tag from a POI.
+     *
+     * @param id positive POI identifier
+     * @param tagName exact tag name
+     * @return whether a membership was removed
+     * @throws IllegalArgumentException if the ID is invalid or the tag name is invalid
+     * @throws NullPointerException if {@code tagName} is null
+     * @throws RepositoryException if a database operation fails
+     */
+    public static boolean removeTag(long id, String tagName) {
+        validateId(id);
+        validateName(tagName, "tag");
+        Entry changed = executeTransaction("remove POI tag", connection -> {
+            try (PreparedStatement statement = connection.prepareStatement("DELETE FROM "
+                    + TAG_MEMBERSHIP_TABLE + " WHERE poi_id = ? AND tag_id = (SELECT tag_id FROM " + TAG_TABLE
+                    + " WHERE name = ?)")) {
+                statement.setLong(1, id);
+                statement.setString(2, tagName);
+                if (statement.executeUpdate() == 0) return null;
+            }
+            updateModifiedAt(connection, id);
+            return find(connection, id);
+        });
+        if (changed == null) return false;
+        notifyObservers(new ChangeEvent(ChangeType.UPDATE, changed));
+        return true;
+    }
+
+    /**
+     * Lists the tags assigned to a POI in exact name order.
+     *
+     * @param id positive POI identifier
+     * @return immutable tag list
+     * @throws IllegalArgumentException if the ID is invalid
+     * @throws RepositoryException if a database operation fails
+     */
+    public static List<String> tagsFor(long id) {
+        validateId(id);
+        return executeRead("list POI tags", connection -> selectNames(connection,
+                "SELECT t.name FROM " + TAG_TABLE + " t JOIN " + TAG_MEMBERSHIP_TABLE
+                        + " m ON m.tag_id = t.tag_id WHERE m.poi_id = ? ORDER BY t.name",
+                statement -> statement.setLong(1, id)));
+    }
+
+    /**
+     * Lists all tag names, including names with no current POI memberships.
+     *
+     * @return immutable tag-name list
+     * @throws RepositoryException if a database operation fails
+     */
+    public static List<String> findTags() {
+        return executeRead("list POI tag names", connection -> selectNames(connection,
+                "SELECT name FROM " + TAG_TABLE + " ORDER BY name", statement -> { }));
+    }
+
+    /**
+     * Finds POIs carrying every supplied tag. An empty tag list returns all POIs.
+     *
+     * @param tagNames required exact tag names
+     * @return immutable matching entries sorted by ID
+     * @throws IllegalArgumentException if a tag name is blank or too long
+     * @throws NullPointerException if the collection or one of its names is null
+     * @throws RepositoryException if a database operation fails
+     */
+    public static List<Entry> findByTags(Collection<String> tagNames) {
+        return findByTagsAndCollections(tagNames, List.of());
+    }
+
+    /**
+     * Finds POIs assigned to every supplied collection. An empty collection list returns all POIs.
+     *
+     * @param collectionNames required exact collection names
+     * @return immutable matching entries sorted by ID
+     * @throws IllegalArgumentException if a collection name is blank or too long
+     * @throws NullPointerException if the collection or one of its names is null
+     * @throws RepositoryException if a database operation fails
+     */
+    public static List<Entry> findByCollections(Collection<String> collectionNames) {
+        return findByTagsAndCollections(List.of(), collectionNames);
+    }
+
+    /**
+     * Finds POIs assigned to every supplied collection and carrying every supplied tag.
+     * Both name sets are matched exactly and case-sensitively; an empty set imposes no restriction.
+     *
+     * @param tagNames required exact tag names
+     * @param collectionNames required exact collection names
+     * @return immutable matching entries sorted by ID
+     * @throws IllegalArgumentException if any name is blank or too long
+     * @throws NullPointerException if either collection or one of its names is null
+     * @throws RepositoryException if a database operation fails
+     */
+    public static List<Entry> findByTagsAndCollections(Collection<String> tagNames,
+                                                       Collection<String> collectionNames) {
+        List<String> tags = validatedNames(tagNames, "tag");
+        List<String> collections = validatedNames(collectionNames, "collection");
+        StringBuilder sql = new StringBuilder("SELECT ").append(ENTRY_COLUMNS).append(" FROM ")
+                .append(POI_TABLE).append(" WHERE 1 = 1");
+        List<Object> parameters = new ArrayList<>();
+        appendAllOfFilter(sql, parameters, tags, TAG_MEMBERSHIP_TABLE, "tag_id", TAG_TABLE, "tag_id");
+        appendAllOfFilter(sql, parameters, collections, COLLECTION_MEMBERSHIP_TABLE, "collection_id",
+                COLLECTION_TABLE, "collection_id");
+        sql.append(" ORDER BY \"id\"");
+        return executeRead("search POIs by tags and collections", connection -> selectEntries(connection,
+                sql.toString(), statement -> bindParameters(statement, parameters)));
     }
 
     /**
@@ -272,7 +619,7 @@ public abstract class PointOfInterest {
                 ? "(\"longitude\" >= ? OR \"longitude\" <= ?)"
                 : "\"longitude\" BETWEEN ? AND ?";
         return executeRead("search POIs within northwest/southeast bounds", connection -> selectEntries(connection,
-                "SELECT " + WAYPOINT_COLUMNS + " FROM " + POI_TABLE
+                "SELECT " + ENTRY_COLUMNS + " FROM " + POI_TABLE
                         + " WHERE \"latitude\" BETWEEN ? AND ? AND " + longitudeCondition
                         + " ORDER BY \"id\"", statement -> {
                     statement.setDouble(1, southeastLatitude);
@@ -385,9 +732,9 @@ public abstract class PointOfInterest {
     }
 
     /**
-     * Creates the single-table schema, migrates any legacy waypoint XML, and drops other database tables.
-     * Migration staging survives H2's implicit DDL commits, while importing rows and marking each staged
-     * record complete share one transaction so a retry cannot duplicate migrated waypoints.
+     * Creates or upgrades the POI schema without removing unrelated or legacy tables. Migration staging
+     * survives H2's implicit DDL commits, while importing rows and marking each staged record complete
+     * share one transaction so a retry cannot duplicate migrated waypoints.
      *
      * @param source initialized Hikari data source
      * @throws SQLException if the schema cannot be created, validated, migrated, or cleaned up
@@ -401,8 +748,10 @@ public abstract class PointOfInterest {
                 statement.execute("ALTER TABLE \"PUBLIC\".\"POI\" RENAME TO \"POI_LEGACY\"");
             }
             if (!tableExists(connection, "PUBLIC", "POI")) statement.execute(CREATE_POI_TABLE);
+            migratePoiWaypointColumns(connection, statement);
+            ensurePoiMetadataColumns(connection, statement);
             if (!hasExpectedPoiColumns(connection)) {
-                throw new SQLException("The POI table does not match the GPX waypoint schema");
+                throw new SQLException("The POI table does not match the POI repository schema");
             }
             if (tableExists(connection, "PUBLIC", "POI_LEGACY")
                     || tableExists(connection, "PUBLIC", "POI_MIGRATION_STAGE")) {
@@ -410,8 +759,111 @@ public abstract class PointOfInterest {
                 stageLegacyWaypoints(connection);
                 migrateStagedWaypoints(connection);
             }
-            dropOtherTables(connection);
+            statement.execute(CREATE_COLLECTION_TABLE);
+            statement.execute(CREATE_TAG_TABLE);
+            statement.execute(CREATE_COLLECTION_MEMBERSHIP_TABLE);
+            statement.execute(CREATE_TAG_MEMBERSHIP_TABLE);
             statement.execute(CREATE_COORDINATE_INDEX);
+            if (tableExists(connection, "PUBLIC", "POI_LEGACY")
+                    && tableExists(connection, "PUBLIC", "POI_MIGRATION_STAGE")) {
+                statement.execute("DROP TABLE IF EXISTS poi_legacy");
+                statement.execute("DROP TABLE IF EXISTS poi_migration_stage");
+            } else if (tableExists(connection, "PUBLIC", "POI_MIGRATION_STAGE")) {
+                statement.execute("DROP TABLE IF EXISTS poi_migration_stage");
+            }
+        }
+    }
+
+    /**
+     * Renames retained waypoint fields and removes obsolete fields from recognized POI schemas. Each DDL
+     * operation is checked against current metadata so initialization can safely resume after H2 commits it.
+     *
+     * @param connection active database connection
+     * @param statement active schema statement
+     * @throws SQLException if the schema is unrecognized or an operation cannot be completed
+     */
+    private static void migratePoiWaypointColumns(Connection connection, Statement statement) throws SQLException {
+        List<String> columns = columnNames(connection, "PUBLIC", "POI");
+        if (!RECOGNIZED_POI_COLUMNS.containsAll(columns)
+                || !columns.containsAll(List.of("ID", "LATITUDE", "LONGITUDE"))) {
+            throw new SQLException("The POI table contains an unrecognized schema; no columns were changed");
+        }
+        for (Map.Entry<String, String> rename : LEGACY_COLUMN_RENAMES.entrySet()) {
+            if (columns.contains(rename.getKey()) && columns.contains(rename.getValue())) {
+                throw new SQLException("Both legacy and replacement POI columns are present: "
+                        + rename.getKey() + " and " + rename.getValue());
+            }
+        }
+        for (Map.Entry<String, String> rename : LEGACY_COLUMN_RENAMES.entrySet()) {
+            if (columns.contains(rename.getKey())) {
+                statement.execute("ALTER TABLE \"POI\" RENAME COLUMN \""
+                        + rename.getKey().toLowerCase(java.util.Locale.ROOT) + "\" TO \""
+                        + rename.getValue().toLowerCase(java.util.Locale.ROOT) + "\"");
+            }
+        }
+        ensurePoiWaypointColumns(connection, statement);
+        for (String removedColumn : REMOVED_WAYPOINT_COLUMNS) {
+            if (columnNames(connection, "PUBLIC", "POI").contains(removedColumn)) {
+                statement.execute("ALTER TABLE \"POI\" DROP COLUMN \""
+                        + removedColumn.toLowerCase(java.util.Locale.ROOT) + "\"");
+            }
+        }
+    }
+
+    /**
+     * Adds any absent retained waypoint fields using their current GPX storage types.
+     *
+     * @param connection active database connection
+     * @param statement active schema statement
+     * @throws SQLException if a field cannot be added
+     */
+    private static void ensurePoiWaypointColumns(Connection connection, Statement statement) throws SQLException {
+        List<String> columns = columnNames(connection, "PUBLIC", "POI");
+        addColumnIfMissing(statement, columns, "ELEVATION", "DOUBLE PRECISION");
+        addColumnIfMissing(statement, columns, "NAME", "CLOB");
+        addColumnIfMissing(statement, columns, "COMMENT", "CLOB");
+        addColumnIfMissing(statement, columns, "DESCRIPTION", "CLOB");
+        addColumnIfMissing(statement, columns, "SOURCE", "CLOB");
+        addColumnIfMissing(statement, columns, "SYMBOL", "CLOB");
+    }
+
+    /**
+     * Adds one optional column only when it is absent from the table metadata.
+     *
+     * @param statement active schema statement
+     * @param columns existing normalized column names
+     * @param column desired column name
+     * @param type SQL type declaration
+     * @throws SQLException if the column cannot be added
+     */
+    private static void addColumnIfMissing(Statement statement, List<String> columns, String column, String type)
+            throws SQLException {
+        if (!columns.contains(column)) {
+            statement.execute("ALTER TABLE \"POI\" ADD COLUMN \""
+                    + column.toLowerCase(java.util.Locale.ROOT) + "\" " + type);
+        }
+    }
+
+    /**
+     * Adds region, creation and modification columns to an existing GPX waypoint table, initializing legacy
+     * rows with the database migration time rather than their waypoint timestamps.
+     *
+     * @param connection active database connection
+     * @param statement active schema statement
+     * @throws SQLException if a metadata column cannot be added
+     */
+    private static void ensurePoiMetadataColumns(Connection connection, Statement statement) throws SQLException {
+        List<String> columns = columnNames(connection, "PUBLIC", "POI");
+        if (!columns.contains("CREATED_AT")) {
+            statement.execute("ALTER TABLE poi ADD COLUMN \"created_at\" TIMESTAMP WITH TIME ZONE "
+                    + "NOT NULL DEFAULT CURRENT_TIMESTAMP");
+        }
+        if (!columns.contains("MODIFIED_AT")) {
+            statement.execute("ALTER TABLE poi ADD COLUMN \"modified_at\" TIMESTAMP WITH TIME ZONE "
+                    + "NOT NULL DEFAULT CURRENT_TIMESTAMP");
+        }
+        if (!columns.contains("REGION")) {
+            statement.execute("ALTER TABLE poi ADD COLUMN \"region\" CLOB");
         }
     }
 
@@ -448,7 +900,7 @@ public abstract class PointOfInterest {
     }
 
     /**
-     * Confirms that the repository table has exactly the columns in the requested waypoint schema.
+     * Confirms that the repository table contains exactly the supported waypoint, region, and timestamp columns.
      *
      * @param connection active database connection
      * @return true when the column names exactly match the schema
@@ -457,9 +909,8 @@ public abstract class PointOfInterest {
     private static boolean hasExpectedPoiColumns(Connection connection) throws SQLException {
         if (!tableExists(connection, "PUBLIC", "POI")) return false;
         List<String> actual = columnNames(connection, "PUBLIC", "POI");
-        List<String> expected = List.of("ID", "LATITUDE", "LONGITUDE", "ELEVATION", "TIME", "MAGVAR",
-                "GEOIDHEIGHT", "NAME", "CMT", "DESC", "SRC", "LINK", "SYM", "TYPE", "FIX", "SAT",
-                "HDOP", "VDOP", "PDOP", "AGEOFDGPSDATA", "DGPSID");
+        List<String> expected = List.of("ID", "LATITUDE", "LONGITUDE", "ELEVATION", "NAME", "COMMENT",
+                "DESCRIPTION", "SOURCE", "SYMBOL", "REGION", "CREATED_AT", "MODIFIED_AT");
         return actual.size() == expected.size() && actual.containsAll(expected);
     }
 
@@ -499,7 +950,8 @@ public abstract class PointOfInterest {
             statement.executeUpdate("INSERT INTO poi_migration_stage "
                     + "(element_type, osm_id, latitude, longitude, waypoint_xml) "
                     + "SELECT old.element_type, old.osm_id, old.latitude, old.longitude, old.waypoint_xml "
-                    + "FROM poi_legacy old");
+                    + "FROM poi_legacy old WHERE NOT EXISTS (SELECT 1 FROM poi_migration_stage staged "
+                    + "WHERE staged.element_type = old.element_type AND staged.osm_id = old.osm_id)");
             connection.commit();
         } catch (SQLException | RuntimeException exception) {
             rollback(connection, exception);
@@ -564,40 +1016,6 @@ public abstract class PointOfInterest {
         }
     }
 
-    /**
-     * Drops every user table except the final POI table, including staging and obsolete tag tables.
-     *
-     * @param connection active database connection
-     * @throws SQLException if metadata cannot be read or a table cannot be dropped
-     */
-    private static void dropOtherTables(Connection connection) throws SQLException {
-        List<String[]> tables = new ArrayList<>();
-        try (ResultSet result = connection.getMetaData().getTables(null, null, "%", new String[]{"TABLE"})) {
-            while (result.next()) {
-                String schema = result.getString("TABLE_SCHEM");
-                String name = result.getString("TABLE_NAME");
-                if (schema == null || schema.equalsIgnoreCase("INFORMATION_SCHEMA")) continue;
-                if (schema.equalsIgnoreCase("PUBLIC") && name.equalsIgnoreCase("POI")) continue;
-                tables.add(new String[]{schema, name});
-            }
-        }
-        try (Statement statement = connection.createStatement()) {
-            for (String[] table : tables) {
-                statement.execute("DROP TABLE IF EXISTS " + quoteIdentifier(table[0]) + "."
-                        + quoteIdentifier(table[1]) + " CASCADE");
-            }
-        }
-    }
-
-    /**
-     * Quotes a database metadata identifier by escaping embedded quote characters.
-     *
-     * @param identifier database identifier
-     * @return safely quoted identifier
-     */
-    private static String quoteIdentifier(String identifier) {
-        return "\"" + identifier.replace("\"", "\"\"") + "\"";
-    }
 
     /**
      * Closes and clears the current data source while the caller holds {@link #DATA_SOURCE_LOCK}.
@@ -671,6 +1089,280 @@ public abstract class PointOfInterest {
     }
 
     /**
+     * Finds a collection by its exact name using the supplied connection.
+     *
+     * @param connection active database connection
+     * @param name exact collection name
+     * @return the stored collection, or {@code null} if absent
+     * @throws SQLException if the query fails
+     */
+    private static CollectionInfo findCollection(Connection connection, String name) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement("SELECT name, description FROM "
+                + COLLECTION_TABLE + " WHERE name = ?")) {
+            statement.setString(1, name);
+            try (ResultSet result = statement.executeQuery()) {
+                return result.next() ? new CollectionInfo(result.getString("name"),
+                        result.getString("description")) : null;
+            }
+        }
+    }
+
+    /**
+     * Reads collection records using the default ordered list query.
+     *
+     * @param connection active database connection
+     * @return immutable collection list
+     * @throws SQLException if the query fails
+     */
+    private static List<CollectionInfo> selectCollections(Connection connection) throws SQLException {
+        return selectCollections(connection, "SELECT name, description FROM " + COLLECTION_TABLE
+                + " ORDER BY name", statement -> { });
+    }
+
+    /**
+     * Materializes collection rows returned by a prepared query.
+     *
+     * @param connection active database connection
+     * @param sql SQL query selecting collection names and descriptions
+     * @param binder prepared-statement parameter binder
+     * @return immutable collection list
+     * @throws SQLException if the query or binding fails
+     */
+    private static List<CollectionInfo> selectCollections(Connection connection, String sql, StatementBinder binder)
+            throws SQLException {
+        List<CollectionInfo> collections = new ArrayList<>();
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            binder.bind(statement);
+            try (ResultSet result = statement.executeQuery()) {
+                while (result.next()) collections.add(new CollectionInfo(result.getString("name"),
+                        result.getString("description")));
+            }
+        }
+        return List.copyOf(collections);
+    }
+
+    /**
+     * Reads ordered string values from a prepared query.
+     *
+     * @param connection active database connection
+     * @param sql SQL query selecting one {@code name} column
+     * @param binder prepared-statement parameter binder
+     * @return immutable list of names
+     * @throws SQLException if the query or binding fails
+     */
+    private static List<String> selectNames(Connection connection, String sql, StatementBinder binder)
+            throws SQLException {
+        List<String> names = new ArrayList<>();
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            binder.bind(statement);
+            try (ResultSet result = statement.executeQuery()) {
+                while (result.next()) names.add(result.getString(1));
+            }
+        }
+        return List.copyOf(names);
+    }
+
+    /**
+     * Appends an all-of relationship condition and its bound names to a POI query.
+     *
+     * @param sql query being constructed
+     * @param parameters bound parameter values in SQL order
+     * @param names required exact names
+     * @param membershipTable POI-to-name relation table
+     * @param relationIdColumn relation table's name identifier column
+     * @param nameTable table containing the names
+     * @param nameIdColumn name table's identifier column
+     */
+    private static void appendAllOfFilter(StringBuilder sql, List<Object> parameters, List<String> names,
+                                          String membershipTable, String relationIdColumn,
+                                          String nameTable, String nameIdColumn) {
+        if (names.isEmpty()) return;
+        sql.append(" AND \"id\" IN (SELECT m.poi_id FROM ").append(membershipTable).append(" m JOIN ")
+                .append(nameTable).append(" n ON n.").append(nameIdColumn).append(" = m.")
+                .append(relationIdColumn).append(" WHERE n.name IN (");
+        sql.append("?, ".repeat(names.size() - 1)).append("?) GROUP BY m.poi_id HAVING COUNT(DISTINCT n.name) = ?)");
+        parameters.addAll(names);
+        parameters.add(names.size());
+    }
+
+    /**
+     * Binds string and integer search parameters in their prepared-statement order.
+     *
+     * @param statement prepared statement
+     * @param parameters ordered parameter values
+     * @throws SQLException if a parameter cannot be bound
+     */
+    private static void bindParameters(PreparedStatement statement, List<Object> parameters) throws SQLException {
+        for (int index = 0; index < parameters.size(); index++) statement.setObject(index + 1, parameters.get(index));
+    }
+
+    /**
+     * Validates and de-duplicates a collection of exact names without changing their text.
+     *
+     * @param names input names
+     * @param kind description used in validation errors
+     * @return immutable distinct names in encounter order
+     * @throws NullPointerException if the collection or a name is null
+     * @throws IllegalArgumentException if a name is blank or too long
+     */
+    private static List<String> validatedNames(Collection<String> names, String kind) {
+        Objects.requireNonNull(names, "names");
+        LinkedHashSet<String> unique = new LinkedHashSet<>();
+        for (String name : names) unique.add(validateName(name, kind));
+        return List.copyOf(unique);
+    }
+
+    /**
+     * Validates a collection or tag name against repository storage constraints.
+     *
+     * @param name exact name
+     * @param kind description used in validation errors
+     * @return the unchanged validated name
+     * @throws NullPointerException if the name is null
+     * @throws IllegalArgumentException if the name is blank or exceeds 512 characters
+     */
+    private static String validateName(String name, String kind) {
+        Objects.requireNonNull(name, kind + " name");
+        if (name.isBlank() || name.length() > 512) {
+            throw new IllegalArgumentException("Invalid " + kind + " name");
+        }
+        return name;
+    }
+
+    /**
+     * Executes a relationship change and notifies POI observers after a successful commit.
+     *
+     * @param id positive POI identifier
+     * @param operation operation description for repository errors
+     * @param task transactional relationship operation
+     * @throws IllegalArgumentException if the identifier is not positive
+     * @throws RepositoryException if the operation fails
+     */
+    private static void notifyRelationshipChange(long id, String operation, SqlTask<Entry> task) {
+        validateId(id);
+        Entry changed = executeTransaction(operation, task);
+        if (changed != null) notifyObservers(new ChangeEvent(ChangeType.UPDATE, changed));
+    }
+
+    /**
+     * Finds a collection's database identifier or rejects an unknown collection name.
+     *
+     * @param connection active database connection
+     * @param name exact collection name
+     * @return collection identifier
+     * @throws SQLException if the query fails
+     * @throws IllegalArgumentException if the collection does not exist
+     */
+    private static long requireCollectionId(Connection connection, String name) throws SQLException {
+        validateName(name, "collection");
+        try (PreparedStatement statement = connection.prepareStatement(
+                "SELECT collection_id FROM " + COLLECTION_TABLE + " WHERE name = ?")) {
+            statement.setString(1, name);
+            try (ResultSet result = statement.executeQuery()) {
+                if (!result.next()) throw new IllegalArgumentException("Unknown POI collection: " + name);
+                return result.getLong(1);
+            }
+        }
+    }
+
+    /**
+     * Ensures a tag record exists and returns its database identifier.
+     *
+     * @param connection active database connection
+     * @param name exact tag name
+     * @return tag identifier
+     * @throws SQLException if the tag cannot be queried or created
+     */
+    private static long ensureTag(Connection connection, String name) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
+                "SELECT tag_id FROM " + TAG_TABLE + " WHERE name = ?")) {
+            statement.setString(1, name);
+            try (ResultSet result = statement.executeQuery()) {
+                if (result.next()) return result.getLong(1);
+            }
+        }
+        try (PreparedStatement statement = connection.prepareStatement("INSERT INTO " + TAG_TABLE
+                + " (name) VALUES (?)", Statement.RETURN_GENERATED_KEYS)) {
+            statement.setString(1, name);
+            if (statement.executeUpdate() != 1) throw new SQLException("POI tag insert did not create one row");
+            try (ResultSet result = statement.getGeneratedKeys()) {
+                if (!result.next()) throw new SQLException("POI tag insert returned no generated ID");
+                return result.getLong(1);
+            }
+        }
+    }
+
+    /**
+     * Verifies that a POI exists before a relationship is created.
+     *
+     * @param connection active database connection
+     * @param id POI identifier
+     * @throws SQLException if the query fails
+     * @throws IllegalArgumentException if no POI has the identifier
+     */
+    private static void requirePoi(Connection connection, long id) throws SQLException {
+        if (find(connection, id) == null) throw new IllegalArgumentException("Unknown POI ID: " + id);
+    }
+
+    /**
+     * Tests for an existing POI/name relationship.
+     *
+     * @param connection active database connection
+     * @param table relation table
+     * @param nameIdColumn relation name identifier column
+     * @param nameId name identifier
+     * @param poiId POI identifier
+     * @return whether the relationship exists
+     * @throws SQLException if the query fails
+     */
+    private static boolean relationExists(Connection connection, String table, String nameIdColumn,
+                                          long nameId, long poiId) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement("SELECT 1 FROM " + table
+                + " WHERE poi_id = ? AND " + nameIdColumn + " = ?")) {
+            statement.setLong(1, poiId);
+            statement.setLong(2, nameId);
+            try (ResultSet result = statement.executeQuery()) {
+                return result.next();
+            }
+        }
+    }
+
+    /**
+     * Inserts a POI/name relationship using the repository's fixed relationship table definitions.
+     *
+     * @param connection active database connection
+     * @param table relation table
+     * @param nameIdColumn relation name identifier column
+     * @param nameId name identifier
+     * @param poiId POI identifier
+     * @throws SQLException if the relationship cannot be inserted
+     */
+    private static void insertRelation(Connection connection, String table, String nameIdColumn,
+                                       long nameId, long poiId) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement("INSERT INTO " + table
+                + " (poi_id, " + nameIdColumn + ") VALUES (?, ?)")) {
+            statement.setLong(1, poiId);
+            statement.setLong(2, nameId);
+            statement.executeUpdate();
+        }
+    }
+
+    /**
+     * Updates the repository modification time for a POI whose relationships changed.
+     *
+     * @param connection active database connection
+     * @param id POI identifier
+     * @throws SQLException if the update fails or the POI disappeared
+     */
+    private static void updateModifiedAt(Connection connection, long id) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement("UPDATE " + POI_TABLE
+                + " SET \"modified_at\" = CURRENT_TIMESTAMP WHERE \"id\" = ?")) {
+            statement.setLong(1, id);
+            if (statement.executeUpdate() != 1) throw new SQLException("POI disappeared during relationship update");
+        }
+    }
+
+    /**
      * Adds or replaces the cached waypoint at an exact coordinate pair.
      *
      * @param waypoint waypoint to write
@@ -684,16 +1376,16 @@ public abstract class PointOfInterest {
                 statement.setDouble(1, waypoint.getLatitude().doubleValue());
                 statement.setDouble(2, waypoint.getLongitude().doubleValue());
                 try (ResultSet result = statement.executeQuery()) {
-                    if (!result.next()) return new Entry(insertWaypoint(connection, waypoint), waypoint);
+                    if (!result.next()) return find(connection, insertWaypoint(connection, waypoint));
                     id = result.getLong(1);
                 }
             }
             try (PreparedStatement statement = connection.prepareStatement(UPDATE_WAYPOINT)) {
                 bindWaypoint(statement, waypoint, 1);
-                statement.setLong(21, id);
+                statement.setLong(9, id);
                 statement.executeUpdate();
             }
-            return new Entry(id, waypoint);
+            return find(connection, id);
         });
         notifyObservers(new ChangeEvent(ChangeType.UPSERT, entry));
         return entry;
@@ -709,7 +1401,7 @@ public abstract class PointOfInterest {
      */
     private static Entry find(Connection connection, long id) throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement(
-                "SELECT " + WAYPOINT_COLUMNS + " FROM " + POI_TABLE + " WHERE \"id\" = ?")) {
+                "SELECT " + ENTRY_COLUMNS + " FROM " + POI_TABLE + " WHERE \"id\" = ?")) {
             statement.setLong(1, id);
             try (ResultSet result = statement.executeQuery()) {
                 return result.next() ? entryFrom(result) : null;
@@ -742,38 +1434,23 @@ public abstract class PointOfInterest {
      * Reconstructs a GPX waypoint from one table row.
      *
      * @param result positioned result row
-     * @return materialized waypoint entry
+     * @return materialized waypoint entry with database metadata timestamps
      * @throws SQLException if a database value cannot be read
-     * @throws RepositoryException if the encoded link field is malformed
      */
     private static Entry entryFrom(ResultSet result) throws SQLException {
         WayPoint.Builder waypoint = WayPoint.builder()
                 .lat(result.getDouble("latitude"))
                 .lon(result.getDouble("longitude"));
         setIfPresent(result, "elevation", waypoint::ele);
-        OffsetDateTime time = result.getObject("time", OffsetDateTime.class);
-        if (time != null) waypoint.time(time.toInstant());
-        setIfPresent(result, "magvar", waypoint::magvar);
-        setIfPresent(result, "geoidheight", waypoint::geoidheight);
         setIfPresent(result.getString("name"), waypoint::name);
-        setIfPresent(result.getString("cmt"), waypoint::cmt);
-        setIfPresent(result.getString("desc"), waypoint::desc);
-        setIfPresent(result.getString("src"), waypoint::src);
-        String encodedLinks = result.getString("link");
-        if (encodedLinks != null) decodeLinks(encodedLinks).forEach(waypoint::addLink);
-        setIfPresent(result.getString("sym"), waypoint::sym);
-        setIfPresent(result.getString("type"), waypoint::type);
-        setIfPresent(result.getString("fix"), waypoint::fix);
-        Integer satellites = nullableInteger(result, "sat");
-        if (satellites != null) waypoint.sat(satellites);
-        setIfPresent(result, "hdop", waypoint::hdop);
-        setIfPresent(result, "vdop", waypoint::vdop);
-        setIfPresent(result, "pdop", waypoint::pdop);
-        BigDecimal age = result.getBigDecimal("ageofdgpsdata");
-        if (age != null) waypoint.ageofdgpsdata(durationFromDecimal(age.stripTrailingZeros().toPlainString()));
-        Integer dgpsId = nullableInteger(result, "dgpsid");
-        if (dgpsId != null) waypoint.dgpsid(dgpsId);
-        return new Entry(result.getLong("id"), waypoint.build());
+        setIfPresent(result.getString("comment"), waypoint::cmt);
+        setIfPresent(result.getString("description"), waypoint::desc);
+        setIfPresent(result.getString("source"), waypoint::src);
+        setIfPresent(result.getString("symbol"), waypoint::sym);
+        OffsetDateTime createdAt = result.getObject("created_at", OffsetDateTime.class);
+        OffsetDateTime modifiedAt = result.getObject("modified_at", OffsetDateTime.class);
+        return new Entry(result.getLong("id"), waypoint.build(), createdAt.toInstant(), modifiedAt.toInstant(),
+                result.getString("region"));
     }
 
     /**
@@ -800,18 +1477,6 @@ public abstract class PointOfInterest {
         if (value != null) setter.accept(value);
     }
 
-    /**
-     * Reads an optional integer from a SQL column.
-     *
-     * @param result positioned result row
-     * @param column column name
-     * @return integer value or null
-     * @throws SQLException if the column cannot be read
-     */
-    private static Integer nullableInteger(ResultSet result, String column) throws SQLException {
-        int value = result.getInt(column);
-        return result.wasNull() ? null : value;
-    }
 
     /**
      * Inserts all standard GPX waypoint fields and obtains the database-generated ID.
@@ -822,9 +1487,23 @@ public abstract class PointOfInterest {
      * @throws SQLException if insertion or generated-key retrieval fails
      */
     private static long insertWaypoint(Connection connection, WayPoint waypoint) throws SQLException {
+        return insertWaypoint(connection, waypoint, null);
+    }
+
+    /**
+     * Inserts all standard GPX waypoint fields and an optional region, then obtains the generated ID.
+     *
+     * @param connection active database connection
+     * @param waypoint waypoint to insert
+     * @param region optional region name
+     * @return generated identifier
+     * @throws SQLException if insertion or generated-key retrieval fails
+     */
+    private static long insertWaypoint(Connection connection, WayPoint waypoint, String region) throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement(INSERT_WAYPOINT,
                 Statement.RETURN_GENERATED_KEYS)) {
             bindWaypoint(statement, waypoint, 1);
+            bindNullableString(statement, 9, region);
             if (statement.executeUpdate() != 1) throw new SQLException("POI waypoint insert did not create one row");
             try (ResultSet keys = statement.getGeneratedKeys()) {
                 if (!keys.next()) throw new SQLException("POI waypoint insert returned no generated ID");
@@ -834,7 +1513,7 @@ public abstract class PointOfInterest {
     }
 
     /**
-     * Binds the 20 non-ID waypoint fields in schema order.
+     * Binds the eight non-ID waypoint fields in schema order.
      *
      * @param statement prepared insert or update statement
      * @param waypoint waypoint values
@@ -847,29 +1526,11 @@ public abstract class PointOfInterest {
         statement.setDouble(index++, waypoint.getLatitude().doubleValue());
         statement.setDouble(index++, waypoint.getLongitude().doubleValue());
         bindNullableNumber(statement, index++, waypoint.getElevation().orElse(null), Types.DOUBLE);
-        OffsetDateTime time = waypoint.getTime().map(value -> OffsetDateTime.ofInstant(value, ZoneOffset.UTC))
-                .orElse(null);
-        if (time == null) statement.setNull(index++, Types.TIMESTAMP_WITH_TIMEZONE);
-        else statement.setObject(index++, time, Types.TIMESTAMP_WITH_TIMEZONE);
-        bindNullableNumber(statement, index++, waypoint.getMagneticVariation().orElse(null), Types.DOUBLE);
-        bindNullableNumber(statement, index++, waypoint.getGeoidHeight().orElse(null), Types.DOUBLE);
         bindNullableString(statement, index++, waypoint.getName().orElse(null));
         bindNullableString(statement, index++, waypoint.getComment().orElse(null));
         bindNullableString(statement, index++, waypoint.getDescription().orElse(null));
         bindNullableString(statement, index++, waypoint.getSource().orElse(null));
-        List<Link> links = waypoint.getLinks();
-        bindNullableString(statement, index++, links.isEmpty() ? null : encodeLinks(links));
         bindNullableString(statement, index++, waypoint.getSymbol().orElse(null));
-        bindNullableString(statement, index++, waypoint.getType().orElse(null));
-        bindNullableString(statement, index++, waypoint.getFix().map(value -> value.getValue()).orElse(null));
-        bindNullableNumber(statement, index++, waypoint.getSat().orElse(null), Types.INTEGER);
-        bindNullableNumber(statement, index++, waypoint.getHdop().orElse(null), Types.DOUBLE);
-        bindNullableNumber(statement, index++, waypoint.getVdop().orElse(null), Types.DOUBLE);
-        bindNullableNumber(statement, index++, waypoint.getPdop().orElse(null), Types.DOUBLE);
-        Duration age = waypoint.getAgeOfGPSData().orElse(null);
-        if (age == null) statement.setNull(index++, Types.DECIMAL);
-        else statement.setBigDecimal(index++, durationAsBigDecimal(age));
-        bindNullableNumber(statement, index, waypoint.getDGPSID().orElse(null), Types.INTEGER);
     }
 
     /**
@@ -901,97 +1562,6 @@ public abstract class PointOfInterest {
         else statement.setString(index, value);
     }
 
-    /**
-     * Encodes all links into one versioned string column using Base64 URL-safe fields.
-     *
-     * @param links waypoint links
-     * @return encoded link collection
-     */
-    private static String encodeLinks(List<Link> links) {
-        StringBuilder encoded = new StringBuilder(LINK_ENCODING_VERSION);
-        for (Link link : links) {
-            encoded.append('\n').append(encodeLinkPart(link.getHref().toString())).append('.')
-                    .append(encodeOptionalLinkPart(link.getText())).append('.')
-                    .append(encodeOptionalLinkPart(link.getType()));
-        }
-        return encoded.toString();
-    }
-
-    /**
-     * Encodes one non-null link field as unpadded Base64 URL-safe UTF-8.
-     *
-     * @param value link field
-     * @return encoded field
-     */
-    private static String encodeLinkPart(String value) {
-        return LINK_ENCODER.encodeToString(value.getBytes(UTF_8));
-    }
-
-    /**
-     * Encodes an optional link field, reserving a marker for null distinct from the empty string.
-     *
-     * @param value optional link value
-     * @return encoded value or null marker
-     */
-    private static String encodeOptionalLinkPart(Optional<String> value) {
-        return value.map(PointOfInterest::encodeLinkPart).orElse(NULL_LINK_PART);
-    }
-
-    /**
-     * Decodes the versioned single-column link collection.
-     *
-     * @param encoded encoded link column
-     * @return decoded immutable links
-     * @throws RepositoryException if the encoding is invalid
-     */
-    private static List<Link> decodeLinks(String encoded) {
-        try {
-            String[] lines = encoded.split("\\n", -1);
-            if (!lines[0].equals(LINK_ENCODING_VERSION)) throw new IllegalArgumentException("Unknown link encoding");
-            List<Link> links = new ArrayList<>();
-            for (int line = 1; line < lines.length; line++) {
-                String[] parts = lines[line].split("\\.", -1);
-                if (parts.length != 3) throw new IllegalArgumentException("Malformed link encoding");
-                String href = decodeLinkPart(parts[0]);
-                String text = decodeOptionalLinkPart(parts[1]);
-                String type = decodeOptionalLinkPart(parts[2]);
-                links.add(Link.of(href, text, type));
-            }
-            return List.copyOf(links);
-        } catch (RuntimeException exception) {
-            throw new RepositoryException("Failed to decode POI waypoint links", exception);
-        }
-    }
-
-    /**
-     * Decodes a non-null Base64 URL-safe UTF-8 field.
-     *
-     * @param encoded encoded field
-     * @return decoded text
-     */
-    private static String decodeLinkPart(String encoded) {
-        return new String(LINK_DECODER.decode(encoded), UTF_8);
-    }
-
-    /**
-     * Decodes an optional link field using the reserved null marker.
-     *
-     * @param encoded encoded field or null marker
-     * @return decoded text, or null
-     */
-    private static String decodeOptionalLinkPart(String encoded) {
-        return encoded.equals(NULL_LINK_PART) ? null : decodeLinkPart(encoded);
-    }
-
-    /**
-     * Converts a duration into exact decimal seconds at GPX nanosecond precision.
-     *
-     * @param duration duration to convert
-     * @return decimal seconds
-     */
-    private static BigDecimal durationAsBigDecimal(Duration duration) {
-        return BigDecimal.valueOf(duration.getSeconds()).add(BigDecimal.valueOf(duration.getNano(), 9));
-    }
 
     /**
      * Validates a waypoint and its coordinate ranges before database access.
@@ -1075,33 +1645,15 @@ public abstract class PointOfInterest {
     private static WayPoint deserializeWaypoint(String xml, double latitude, double longitude) {
         try {
             Matcher ageMatcher = AGE_OF_DGPS_DATA_ELEMENT.matcher(xml);
-            Duration age = ageMatcher.find() ? durationFromDecimal(ageMatcher.group(1)) : null;
-            String jpxXml = age == null ? xml : ageMatcher.replaceFirst("");
+            String jpxXml = ageMatcher.replaceAll("");
             List<WayPoint> waypoints = GPX.Reader.DEFAULT.fromString(jpxXml).getWayPoints();
             if (waypoints.size() != 1) throw new IllegalStateException("Stored GPX must contain one waypoint");
-            WayPoint.Builder builder = waypoints.getFirst().toBuilder().lat(latitude).lon(longitude);
-            if (age != null) builder.ageofdgpsdata(age);
-            return builder.build();
+            return waypoints.getFirst().toBuilder().lat(latitude).lon(longitude).build();
         } catch (RuntimeException exception) {
             throw new RepositoryException("Failed to read stored GPX waypoint", exception);
         }
     }
 
-    /**
-     * Converts GPX decimal seconds to the nanosecond precision supported by {@link Duration}.
-     *
-     * @param value decimal seconds from the GPX waypoint
-     * @return parsed duration
-     * @throws NumberFormatException if the value is not a valid decimal duration
-     * @throws ArithmeticException if the value exceeds the range supported by {@link Duration}
-     */
-    private static Duration durationFromDecimal(String value) {
-        BigDecimal decimalSeconds = new BigDecimal(value);
-        BigDecimal wholeSeconds = decimalSeconds.setScale(0, RoundingMode.DOWN);
-        long seconds = wholeSeconds.longValueExact();
-        long nanoseconds = decimalSeconds.subtract(wholeSeconds).movePointRight(9).longValueExact();
-        return Duration.ofSeconds(seconds, nanoseconds);
-    }
 
     /**
      * Notifies current observers after a transaction has committed without allowing observer failures
@@ -1121,21 +1673,55 @@ public abstract class PointOfInterest {
     }
 
     /**
-     * A materialized waypoint and its database-generated identifier.
+     * A materialized waypoint, its database-generated identifier, optional region, and repository timestamps.
      *
      * @param id database-generated record identifier
      * @param waypoint standard GPX waypoint fields supported by the repository schema
+     * @param createdAt database timestamp when the record was first inserted
+     * @param modifiedAt database timestamp of its most recent repository change
+     * @param region optional region name assigned to the waypoint
      */
-    public record Entry(long id, WayPoint waypoint) {
+    public record Entry(long id, WayPoint waypoint, Instant createdAt, Instant modifiedAt, String region) {
         /**
-         * Validates that the identifier and waypoint are valid.
+         * Creates an entry without a region for source compatibility with existing callers.
+         *
+         * @param id database-generated record identifier
+         * @param waypoint standard GPX waypoint fields supported by the repository schema
+         * @param createdAt database timestamp when the record was first inserted
+         * @param modifiedAt database timestamp of its most recent repository change
+         */
+        public Entry(long id, WayPoint waypoint, Instant createdAt, Instant modifiedAt) {
+            this(id, waypoint, createdAt, modifiedAt, null);
+        }
+        /**
+         * Validates that the identifier, waypoint, and database timestamps are present.
          *
          * @throws IllegalArgumentException if the ID is not positive
-         * @throws NullPointerException if the waypoint is null
+         * @throws NullPointerException if the waypoint or either timestamp is null
          */
         public Entry {
             validateId(id);
             Objects.requireNonNull(waypoint, "waypoint");
+            Objects.requireNonNull(createdAt, "createdAt");
+            Objects.requireNonNull(modifiedAt, "modifiedAt");
+        }
+    }
+
+    /**
+     * A named collection and its optional editorial description.
+     *
+     * @param name unique exact collection name
+     * @param description optional description of how the collection was curated
+     */
+    public record CollectionInfo(String name, String description) {
+        /**
+         * Validates the collection's name while allowing its description to be omitted.
+         *
+         * @throws NullPointerException if the name is null
+         * @throws IllegalArgumentException if the name is blank or exceeds 512 characters
+         */
+        public CollectionInfo {
+            validateName(name, "collection");
         }
     }
 
