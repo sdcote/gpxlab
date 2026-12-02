@@ -41,6 +41,21 @@ Add POIs caches every retrieved waypoint by exact coordinates by default, includ
 
 The H2 database is created at `./db/PointOfInterest` relative to the process working directory; tests or other callers can select another database base path with `PointOfInterest.setDatabasePath(Path)`. On first use, the repository renames `cmt`, `desc`, `src`, and `sym` to `comment`, `description`, `source`, and `symbol`, preserving their values. It drops the `time`, `magvar`, `geoidheight`, `link`, `type`, `fix`, `sat`, `hdop`, `vdop`, `pdop`, `ageofdgpsdata`, and `dgpsid` columns; values in those columns cannot be retained in the reduced schema. Back up the database before its first open after this upgrade. The migration is restartable after partial DDL and stops before changing an unrecognized or conflicting POI schema. Existing IDs, coordinates, retained waypoint fields, region, timestamps, collection/tag relationships, and unrelated tables are preserved. Legacy waypoint XML migration remains staged and retryable. OSM identity, arbitrary source tags, and GPX extensions are not stored by the waypoint schema. `PointOfInterest.shutdown()` closes the pool, and subsequent calls reopen the same configured database.
 
+### POI map popup
+JavaFX controllers can display a `com.sdcote.gpxlab.poi.Poi` with:
+
+```java
+PoiMapPopup.show(poi);
+PoiMapPopup.showGpx(poi, owner, 14, Path.of("route.gpx"));
+PoiMapPopup.showGeoJson(poi, owner, 14, geoJson);
+```
+
+Import `com.sdcote.gpxlab.ui.PoiMapView` and `java.nio.file.Path` as needed. JavaFX must already be running. Calls reuse the open window; its owner is set when the window is created and cannot be changed until it is closed. GPX file reading and overlay validation happen on the calling thread. Invalid overlays are logged and the POI remains visible. Zoom ranges from 0 to 19.
+
+The popup adds the `javafx-web` dependency and loads Leaflet 1.9.4 from unpkg and attributed OpenStreetMap tiles over the internet. Follow the [OpenStreetMap tile usage policy](https://operations.osmfoundation.org/policies/tiles/); availability depends on those external services and their policies. No API key is required.
+
+To verify map layout, open a POI using **View** and check that tiles fill the window on all sides. Resize it larger and smaller, including on a HiDPI display, and check for blank areas or tile seams while zooming and panning. Open another POI in the same window and, when available, repeat with a GPX or GeoJSON overlay: the marker and overlay should both remain visible. Close and reopen the window and repeat the initial-size check.
+
 ## Build & Run
 Build with Java 25 and `mvn clean package`, then run `java -Dvault.password=YOUR_PASSWORD -jar target/gpxlab-0.1.jar`. The executable JAR includes runtime dependencies and JavaFX native libraries for the platform on which it was built; build separately for other platforms.
 

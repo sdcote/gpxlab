@@ -93,7 +93,23 @@ public final class GetPointsResultsDialog extends Dialog<Void> {
             selectAll.setOnAction(event -> table.getSelectionModel().selectAll());
             MenuItem selectNone = new MenuItem("Select None");
             selectNone.setOnAction(event -> table.getSelectionModel().clearSelection());
-            ContextMenu menu = new ContextMenu(selectAll, selectNone);
+            MenuItem map = new MenuItem("View");
+            map.setOnAction(event -> {
+                try {
+                    PoiMapView.show(PoiMapView.toPoi(row.getItem()), getDialogPane().getScene().getWindow(), 14);
+                } catch (Exception exception) {
+                    showError("Could not view point on map", exception);
+                }
+            });
+            MenuItem tags = new MenuItem("Tags");
+            tags.setOnAction(event -> {
+                try {
+                    new TagManagementDialog(getDialogPane().getScene().getWindow(), row.getItem()).showAndWait();
+                } catch (Exception exception) {
+                    showError("Could not manage point tags", exception);
+                }
+            });
+            ContextMenu menu = new ContextMenu(map, tags, selectAll, selectNone);
             row.contextMenuProperty().bind(javafx.beans.binding.Bindings.when(row.emptyProperty())
                     .then((ContextMenu) null).otherwise(menu));
             return row;

@@ -1,6 +1,8 @@
 package com.sdcote.gpxlab.ui;
 
 import com.sdcote.gpxlab.data.PointOfInterest.Entry;
+import com.sdcote.gpxlab.ErrorDialog;
+import coyote.commons.log.Log;
 import javafx.beans.property.ReadOnlyStringWrapper;
 import javafx.collections.FXCollections;
 import javafx.geometry.Insets;
@@ -8,6 +10,7 @@ import javafx.scene.control.*;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.VBox;
 import javafx.stage.Window;
+import javafx.stage.Stage;
 
 import java.util.Comparator;
 import java.util.List;
@@ -33,7 +36,27 @@ public final class DedupPointsReviewDialog extends Dialog<DedupPointsReviewDialo
             TableRow<Entry> row = new TableRow<>();
             MenuItem remove = new MenuItem("Remove from duplicate set");
             remove.setOnAction(event -> table.getItems().remove(row.getItem()));
-            ContextMenu menu = new ContextMenu(remove);
+            MenuItem map = new MenuItem("View");
+            map.setOnAction(event -> {
+                try {
+                    PoiMapView.show(PoiMapView.toPoi(row.getItem()), getDialogPane().getScene().getWindow(), 14);
+                } catch (Exception exception) {
+                    Log.error("Could not view point on map", exception);
+                    ErrorDialog.show((Stage) getDialogPane().getScene().getWindow(), "Dedup Points Error",
+                            "Could not view point on map", ErrorDialog.determineRootCause(exception), exception);
+                }
+            });
+            MenuItem tags = new MenuItem("Tags");
+            tags.setOnAction(event -> {
+                try {
+                    new TagManagementDialog(getDialogPane().getScene().getWindow(), row.getItem()).showAndWait();
+                } catch (Exception exception) {
+                    Log.error("Could not manage point tags", exception);
+                    ErrorDialog.show((Stage) getDialogPane().getScene().getWindow(), "Dedup Points Error",
+                            "Could not manage point tags", ErrorDialog.determineRootCause(exception), exception);
+                }
+            });
+            ContextMenu menu = new ContextMenu(map, tags, remove);
             row.contextMenuProperty().bind(javafx.beans.binding.Bindings.when(row.emptyProperty())
                     .then((ContextMenu) null).otherwise(menu));
             return row;

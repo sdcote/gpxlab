@@ -490,6 +490,55 @@ public abstract class PointOfInterest {
     }
 
     /**
+     * Replaces a POI's complete set of exact tag names in one transaction. Duplicate names are ignored;
+     * an empty collection removes all memberships. Unused tag records are retained. A changed set
+     * updates the POI timestamp and emits one update event after commit; a no-op emits none.
+     *
+     * @param id positive POI identifier
+     * @param tagNames desired exact tag names
+     * @throws IllegalArgumentException if the ID is invalid, the POI is missing, or a name is invalid
+     * @throws NullPointerException if the collection or a name is null
+     * @throws RepositoryException if a database operation fails
+     */
+    public static void replaceTags(long id, Collection<String> tagNames) {
+        validateId(id);
+        List<String> names = validatedNames(tagNames, "tag");
+        notifyRelationshipChange(id, "replace POI tags", connection -> {
+            try (PreparedStatement lock = connection.prepareStatement(
+                    "SELECT \"id\" FROM " + POI_TABLE + " WHERE \"id\" = ? FOR UPDATE")) {
+                lock.setLong(1, id);
+                try (ResultSet result = lock.executeQuery()) {
+                    if (!result.next()) throw new IllegalArgumentException("Unknown POI ID: " + id);
+                }
+            }
+            Set<String> existing = new LinkedHashSet<>(selectNames(connection,
+                    "SELECT t.name FROM " + TAG_TABLE + " t JOIN " + TAG_MEMBERSHIP_TABLE
+                            + " m ON m.tag_id = t.tag_id WHERE m.poi_id = ?",
+                    statement -> statement.setLong(1, id)));
+            Set<String> desired = new LinkedHashSet<>(names);
+            if (existing.equals(desired)) return null;
+            try (PreparedStatement delete = connection.prepareStatement("DELETE FROM " + TAG_MEMBERSHIP_TABLE
+                    + " WHERE poi_id = ? AND tag_id = (SELECT tag_id FROM " + TAG_TABLE + " WHERE name = ?)")) {
+                for (String name : existing) {
+                    if (!desired.contains(name)) {
+                        delete.setLong(1, id);
+                        delete.setString(2, name);
+                        delete.executeUpdate();
+                    }
+                }
+            }
+            for (String name : desired) {
+                if (!existing.contains(name)) {
+                    long tagId = ensureTag(connection, name);
+                    insertRelation(connection, TAG_MEMBERSHIP_TABLE, "tag_id", tagId, id);
+                }
+            }
+            updateModifiedAt(connection, id);
+            return find(connection, id);
+        });
+    }
+
+    /**
      * Removes a tag from a POI.
      *
      * @param id positive POI identifier

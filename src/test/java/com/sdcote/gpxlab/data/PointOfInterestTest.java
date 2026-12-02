@@ -449,6 +449,83 @@ class PointOfInterestTest {
         assertTrue(relationshipChanges.stream().allMatch(event -> event.type() == ChangeType.UPDATE));
     }
 
+    /** Verifies complete tag replacement, no-op behavior, and post-commit notifications. */
+    @Test
+    void replacesTagsAtomicallyAndNotifiesOnlyOnChange() throws Exception {
+        Entry point = PointOfInterest.insert(waypoint(1, 2, "Point"));
+        Entry other = PointOfInterest.insert(waypoint(2, 3, "Other"));
+        PointOfInterest.addTag(point.id(), "old");
+        PointOfInterest.addTag(point.id(), "keep");
+        PointOfInterest.addTag(other.id(), "old");
+        List<ChangeEvent> events = new ArrayList<>();
+        List<List<String>> observedTags = new ArrayList<>();
+        Consumer<ChangeEvent> observer = event -> {
+            events.add(event);
+            observedTags.add(PointOfInterest.tagsFor(event.entry().id()));
+        };
+        PointOfInterest.addObserver(observer);
+        try {
+            Instant before = PointOfInterest.find(point.id()).orElseThrow().modifiedAt();
+            Thread.sleep(10);
+            PointOfInterest.replaceTags(point.id(), List.of("keep", "new", "new", "New"));
+            assertEquals(List.of("New", "keep", "new"), PointOfInterest.tagsFor(point.id()));
+            assertEquals(List.of("old"), PointOfInterest.tagsFor(other.id()));
+            assertEquals(List.of("New", "keep", "new", "old"), PointOfInterest.findTags());
+            assertEquals(1, events.size());
+            assertEquals(ChangeType.UPDATE, events.getFirst().type());
+            assertEquals(point.id(), events.getFirst().entry().id());
+            assertEquals(List.of(List.of("New", "keep", "new")), observedTags);
+            assertTrue(events.getFirst().entry().modifiedAt().isAfter(before));
+
+            Instant changed = events.getFirst().entry().modifiedAt();
+            PointOfInterest.replaceTags(point.id(), List.of("new", "New", "keep"));
+            assertEquals(changed, PointOfInterest.find(point.id()).orElseThrow().modifiedAt());
+            assertEquals(1, events.size());
+            PointOfInterest.replaceTags(point.id(), List.of());
+            assertEquals(List.of(), PointOfInterest.tagsFor(point.id()));
+            assertEquals(2, events.size());
+            assertEquals(List.of(), observedTags.getLast());
+            PointOfInterest.replaceTags(point.id(), List.of());
+            assertEquals(2, events.size());
+        } finally {
+            PointOfInterest.removeObserver(observer);
+        }
+    }
+
+    /** Verifies rejected inputs and database errors leave both tag records and memberships unchanged. */
+    @Test
+    void replacementRollsBackOnFailure() throws Exception {
+        Entry point = PointOfInterest.insert(waypoint(1, 2, "Point"));
+        PointOfInterest.addTag(point.id(), "old");
+        List<ChangeEvent> events = new ArrayList<>();
+        Consumer<ChangeEvent> observer = events::add;
+        PointOfInterest.addObserver(observer);
+        try {
+            Instant before = PointOfInterest.find(point.id()).orElseThrow().modifiedAt();
+            assertThrows(IllegalArgumentException.class, () -> PointOfInterest.replaceTags(0, List.of()));
+            assertThrows(IllegalArgumentException.class, () -> PointOfInterest.replaceTags(999999, List.of("new")));
+            assertThrows(NullPointerException.class, () -> PointOfInterest.replaceTags(point.id(), null));
+            assertThrows(NullPointerException.class,
+                    () -> PointOfInterest.replaceTags(point.id(), java.util.Arrays.asList("new", null)));
+            assertThrows(IllegalArgumentException.class,
+                    () -> PointOfInterest.replaceTags(point.id(), List.of("new", " ")));
+            assertThrows(IllegalArgumentException.class,
+                    () -> PointOfInterest.replaceTags(point.id(), List.of("x".repeat(513))));
+            try (Connection connection = DriverManager.getConnection(databaseUrl(), "sa", "");
+                 Statement statement = connection.createStatement()) {
+                statement.execute("ALTER TABLE poi_repository_tags ADD CONSTRAINT reject_blocked CHECK (name <> 'blocked')");
+            }
+            assertThrows(RepositoryException.class,
+                    () -> PointOfInterest.replaceTags(point.id(), List.of("new", "blocked")));
+            assertEquals(List.of("old"), PointOfInterest.tagsFor(point.id()));
+            assertEquals(List.of("old"), PointOfInterest.findTags());
+            assertEquals(before, PointOfInterest.find(point.id()).orElseThrow().modifiedAt());
+            assertTrue(events.isEmpty());
+        } finally {
+            PointOfInterest.removeObserver(observer);
+        }
+    }
+
     /** Verifies upgrading the previous waypoint schema fills metadata and preserves supported fields. */
     @Test
     void addsMetadataTimestampsToExistingWaypointRows() throws Exception {

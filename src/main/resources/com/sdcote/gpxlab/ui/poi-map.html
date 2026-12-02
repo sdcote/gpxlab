@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <script>window.L_DISABLE_3D = true;</script>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <style>
+    html, body, #map { width: 100%; height: 100%; margin: 0; padding: 0; box-sizing: border-box; }
+    html, body { overflow: hidden; }
+    #error { padding: 1em; }
+  </style>
+</head>
+<body>
+<div id="map"></div>
+<script>
+  var map, marker, overlay;
+  try {
+    map = L.map('map', { fadeAnimation: false, zoomAnimation: false,
+      markerZoomAnimation: false }).setView([0, 0], 2);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+    }).addTo(map);
+  } catch (e) {
+    document.getElementById('map').innerHTML = '<div id="error">Map unavailable. Check your internet connection.</div>';
+  }
+  function resizeMap() {
+    if (map) map.invalidateSize({animate: false, debounceMoveend: true});
+  }
+  function showPoint(lat, lon, name64, geo64, zoom) {
+    if (!map) return false;
+    resizeMap();
+    function decode(value) { return decodeURIComponent(Array.prototype.map.call(atob(value), function(c) {
+      return '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2);
+    }).join('')); }
+    if (marker) map.removeLayer(marker);
+    if (overlay) { map.removeLayer(overlay); overlay = null; }
+    marker = L.marker([lat, lon]).addTo(map);
+    var title = document.createElement('span');
+    title.textContent = decode(name64);
+    marker.bindPopup(title);
+    var bounds = L.latLngBounds([lat, lon], [lat, lon]);
+    if (geo64) {
+      try {
+        overlay = L.geoJSON(JSON.parse(decode(geo64))).addTo(map);
+        var geometryBounds = overlay.getBounds();
+        if (geometryBounds.isValid()) bounds.extend(geometryBounds);
+      } catch (e) { if (overlay) map.removeLayer(overlay); overlay = null; }
+    }
+    if (overlay && overlay.getBounds().isValid()) map.fitBounds(bounds, {padding: [25, 25], maxZoom: zoom, animate: false});
+    else map.setView([lat, lon], zoom, {animate: false});
+    return !!overlay;
+  }
+</script>
+</body>
+</html>

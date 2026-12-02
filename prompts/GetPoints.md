@@ -110,3 +110,112 @@ Update the `com.sdcote.gpxlab.GetPoints` task so that when "Copy" operations are
 The status bar should only ever contain one line of text.
 
 ---
+
+Add a popup menu item to the Results Table named "Tags" that displays a separate window (Tag Window) for the selected row (POI) that displays the selected POI and allows the user to view all the tags currently assigned to the POI and allows the user to assign new and existing tags to the POI. The goal of this operation is to provide a way to tag POI with any number of tags, and to remove unwanted tags from the POI.
+
+The new Tag Window should be reusable by other classes so that it can be called from anywhere and allow the user to manage the tags assigned to a single POI.
+
+The Tag Window shall contain "Cancel", "Apply," and "Done" buttons in the lower right corner of the window, allowing the user to abort changes (Cancel), save the changes and keep editing (Apply), and save the current changes and dismiss the window (Done). 
+
+The user shall be presented with all the tags currently in the system and be allowed to choose from one of the existing tags, or to create a new tag and assign it to the currently displayed POI.
+
+The UI should allow the user to manage the collection of tags as easily as it is to assign a tag to a POI.
+
+The Tag Window should use modern, contemporary UI design principles.
+
+---
+
+Change the Tag Window so that the Cancel button is the leftmost button and that the "Done" button is the rightmost button with "Apply" set between them.
+
+
+
+---
+
+Update or create a reusable JavaFX popup map component that any JavaFX view or controller in this project can call to display a `Poi` instance on a map in a small, resizable window with zoom controls, and optionally render a related GPX track or GeoJSON geometry when available.
+
+### Context and Project Conventions
+- Inspect the existing `Poi` class and any related GPX or GeoJSON models/utilities, plus existing JavaFX UI classes, packages, build setup (Maven/Gradle), and Java/JavaFX versions before writing code.
+- Match the codebase's existing package structure, styling conventions, and dependency style.
+- Use free or open-source map tiles (such as OpenStreetMap via Leaflet.js in a JavaFX `WebView`) with proper attribution and without paid API keys or vendor lock-in.
+- Keep Java implementation clean, idiomatic Java SE / JavaFX, and well-scoped.
+
+### Functional Requirements
+1. **Reusable Component / Service API:**
+   - Provide a reusable class (such as `PoiMapView` or `PoiMapViewer`) that any JavaFX component can invoke with a `Poi` instance (for example, `show(Poi poi)` or `open(Poi poi, Window owner)`), as well as overloads or options that accept related GPX data/XML/file/path and/or GeoJSON data when available.
+   - If the popup window is already open, update the displayed POI and any supplied GPX/GeoJSON overlay, fit or center the map appropriately, and bring the window to the front rather than spawning duplicate windows.
+   - Support setting an optional owner `Window` and a default zoom level.
+
+2. **Optional GPX and GeoJSON Overlay Rendering:**
+   - Render a related GPX track (`<trk>` / `<trkseg>` / `<trkpt>`) or GeoJSON geometry (`Feature`, `FeatureCollection`, `LineString`, `MultiLineString`, `Polygon`, `MultiPolygon`, `Point`) on the map when provided.
+   - Clear or replace prior GPX/GeoJSON layers when showing a new POI without a related track/geometry so stale overlays never remain on screen.
+   - When a GPX or GeoJSON overlay is present, fit the map bounds to include both the geometry and the POI marker (with sensible padding and zoom limits), or fall back cleanly to centering on the POI coordinates when no geometry is provided.
+   - Support parsing/converting GPX to GeoJSON or polyline coordinates cleanly without breaking if a GPX/GeoJSON payload is null, empty, or malformed (log/handle gracefully and still show the POI marker).
+
+3. **Small Resizable Popup Window:**
+   - Open in a compact secondary JavaFX `Stage` (for example, around `480x360` or `520x400`) with sensible minimum dimensions so resizing works cleanly.
+   - Ensure the map container fills available space dynamically as the user resizes the window (`BorderPane` / `AnchorPane` / responsive CSS `100%` width and height).
+   - Display the POI name/title (and an indicator when a GPX or GeoJSON overlay is shown) in the window title or header/popup.
+
+4. **Zoom In / Zoom Out and Map Navigation:**
+   - Support standard map zoom controls (zoom-in / zoom-out buttons or map zoom controls, plus scroll/double-click zooming).
+   - Keep `WebView` and JavaScript bridge calls safe on the JavaFX Application Thread, including handling calls made before the HTML/map page finishes initial loading.
+   - Properly escape POI strings and serialize GPX/GeoJSON payloads safely when passing data into JavaScript so quotes, newlines, or special characters cannot break script execution.
+
+### Deliverables
+- The reusable JavaFX component class(es) and any required classpath resource (such as an HTML/JS map template).
+- Clear usage example(s) showing how another JavaFX controller or component calls it with a `Poi` alone and with related GPX or GeoJSON data.
+- Unit or integration test(s) covering coordinate handling, string/JSON escaping, GPX-to-GeoJSON/overlay preparation, and state updates, plus brief notes on any added dependencies or tile usage considerations.
+
+---
+
+Add a popup menu item to the Results Table named "View" that displays a separate window (View Window) for the selected row (POI) that displays the selected POI on a map using the `com.sdcote.gpxlab.ui.PoiMapView` component.
+
+---
+
+Fix the layout and rendering issues in `PoiMapView` (`com.sdcote.gpxlab.ui.PoiMapView`) and its map page (`poi-map.html`) so the map fills the entire resizable popup window cleanly and renders map tiles without vertical seams or clipped regions.
+
+### Observed Problems
+- In the popup window, the map/WebView renders in only part of the window (leaving blank/gray space on the right and bottom).
+- A thin vertical line/seam appears through the map tiles.
+
+### Investigation and Fix Requirements
+1. **Inspect `PoiMapView.java` and `poi-map.html` (and any related CSS/layout code):**
+   - Check how `Stage`, `Scene`, layout panes (`BorderPane`), `WebView` size properties (`prefWidth`, `prefHeight`, `maxWidth`, `maxHeight`, or scene dimension listeners), and HTML/CSS viewport sizing (`html, body, #map`) interact on show and window resize.
+   - Check how Leaflet (`L.map`) initializes and updates when the container size changes or when `showPoint(...)` runs before or after layout completes.
+
+2. **Ensure Full-Window Resizing:**
+   - Make `WebView` expand dynamically with the `Scene` and `Stage` across initial display, window resizing, and HiDPI/Retina scaling.
+   - Trigger Leaflet size recalculation (`map.invalidateSize({ animate: false })` or equivalent) when the window is shown, resized, or updated via `showPoint(...)`, without breaking marker centering or overlay bounds fitting.
+
+3. **Eliminate Tile Seam / Clipping Artifacts:**
+   - Investigate and resolve any CSS subpixel/transform/overflow/box-sizing issues or `WebView` / Leaflet tile rendering artifacts causing vertical seams or partial tile drawing.
+   - Keep `ViewState`, thread safety (`Platform.runLater` / FX thread checks), Base64 script encoding, and fallback behavior for invalid GPX/GeoJSON overlays intact.
+
+### Deliverables
+- Updated `PoiMapView.java`, `poi-map.html` (and any supporting styles/helpers) fixing the layout and tile rendering issues.
+- Tests or verification steps confirming full-area rendering on initial open and after resizing the popup window.
+
+---
+
+Investigate and fix the persistent partial/clipped tile rendering and blank/gray regions in the POI popup map (`com.sdcote.gpxlab.ui.PoiMapView` and `poi-map.html`).
+
+### What Is Happening Now
+- Even after adding `BorderPane` layout/CSS passes, width/height listeners, and `resizeMap()` in `PoiMapView`, the popup map still renders with missing/gray rectangular areas and clipped or shifted tile seams (for example, top/bottom edge tiles appearing while interior/left regions remain blank or cut off mid-tile).
+
+### Root-Cause Investigation Requirements
+1. **Inspect `PoiMapView.java` and `poi-map.html` (and any CSS/JS assets):**
+   - Trace the exact lifecycle order and timing between JavaFX `Stage.show()`, `Scene` sizing, `BorderPane` / `WebView` layout passes, `WebEngine` page load completion, `showPoint(...)`, and `resizeMap()`.
+   - Check how `resizeMap()` in `poi-map.html` calls Leaflet's size invalidation (such as `map.invalidateSize(...)`) and whether repeated or out-of-order invalidations, CSS 3D transforms (`translate3d`), subpixel/Retina scaling, `overflow` rules, or tile layer/pane CSS in `poi-map.html` cause JavaFX `WebView` (WebKit) to clip or skip tile paint regions.
+   - Check whether `poi-map.html` disables or alters Leaflet tile/zoom/fade animations (`fadeAnimation`, `zoomAnimation`, `markerZoomAnimation`) or CSS transitions that can leave intermediate/clipped frames in JavaFX `WebView`.
+
+2. **Fix the Rendering and Resize Behavior:**
+   - Ensure the `#map` container in `poi-map.html` always fills `100vw` / `100vh` (or `100%` of `html` and `body` with zero margin/padding and `box-sizing: border-box`) and that Leaflet's container and tile layers render completely without clipped/blank bands or tile seams on initial open, POI switch, overlay toggle, and window resize.
+   - Coordinate JavaFX layout/resize events with `resizeMap()` cleanly so Leaflet invalidates its size reliably without fighting animations or leaving stale/blank tile regions.
+   - Preserve existing public/package signatures, `ViewState` validation, JavaFX Application Thread safety, Base64 encoding, and graceful fallback when GPX or GeoJSON overlays are missing or invalid.
+
+### Deliverables
+- Updated `PoiMapView.java` and `poi-map.html` (plus any supporting styles/tests) with a clear explanation of the root cause(s) found.
+- Verification steps or tests confirming clean full-window tile rendering and resizing with and without GPX/GeoJSON overlays.
+
+---
+
