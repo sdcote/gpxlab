@@ -292,6 +292,21 @@ public abstract class PointOfInterest {
                 "SELECT " + ENTRY_COLUMNS + " FROM " + POI_TABLE + " ORDER BY \"id\"", statement -> { }));
     }
 
+    static List<Entry> findAll(Runnable rowRead) {
+        return executeRead("list POIs", connection -> {
+            List<Entry> entries = new ArrayList<>();
+            try (PreparedStatement statement = connection.prepareStatement(
+                    "SELECT " + ENTRY_COLUMNS + " FROM " + POI_TABLE + " ORDER BY \"id\"");
+                 ResultSet result = statement.executeQuery()) {
+                while (result.next()) {
+                    rowRead.run();
+                    entries.add(entryFrom(result));
+                }
+            }
+            return entries;
+        });
+    }
+
     /**
      * Creates a named collection for curated waypoints.
      *
@@ -668,6 +683,96 @@ public abstract class PointOfInterest {
         if (deleted == null) return false;
         notifyObservers(new ChangeEvent(ChangeType.DELETE, deleted));
         return true;
+    }
+
+    /** Atomically combines selected duplicates, preserving the survivor's identity and creation time. */
+    static Entry mergeDuplicates(long survivorId, Collection<Long> duplicateIds) {
+        validateId(survivorId);
+        Objects.requireNonNull(duplicateIds, "duplicateIds");
+        Set<Long> ids = new LinkedHashSet<>();
+        for (Long id : duplicateIds) {
+            Objects.requireNonNull(id, "duplicate ID");
+            validateId(id);
+            if (id == survivorId || !ids.add(id)) throw new IllegalArgumentException("Repeated POI ID");
+        }
+        if (ids.isEmpty()) throw new IllegalArgumentException("At least one duplicate is required");
+        List<Long> lockIds = new ArrayList<>(ids);
+        lockIds.add(survivorId);
+        lockIds.sort(Long::compareTo);
+        List<Entry> deleted = new ArrayList<>();
+        Entry updated = executeTransaction("merge duplicate POIs", connection -> {
+            List<Entry> locked = new ArrayList<>();
+            for (long id : lockIds) {
+                List<Entry> rows = selectEntries(connection, "SELECT " + ENTRY_COLUMNS + " FROM " + POI_TABLE
+                        + " WHERE \"id\" = ? FOR UPDATE", statement -> statement.setLong(1, id));
+                if (rows.isEmpty()) throw new IllegalArgumentException("POI not found: " + id);
+                locked.add(rows.getFirst());
+            }
+            Entry original = locked.stream().filter(entry -> entry.id() == survivorId).findFirst().orElseThrow();
+            for (Entry entry : locked) {
+                if (entry.id() != survivorId) {
+                    if (!DedupPointsService.samePoint(original, entry)) {
+                        throw new IllegalArgumentException("POIs are not duplicates: " + entry.id());
+                    }
+                    deleted.add(entry);
+                }
+            }
+            deleted.sort(java.util.Comparator.comparing(Entry::createdAt).thenComparingLong(Entry::id));
+            WayPoint waypoint = original.waypoint();
+            String region = original.region();
+            for (Entry donor : deleted) {
+                WayPoint source = donor.waypoint();
+                WayPoint.Builder builder = waypoint.toBuilder();
+                if (waypoint.getElevation().isEmpty()) source.getElevation().ifPresent(builder::ele);
+                if (missing(waypoint.getName().orElse(null))) source.getName().filter(value -> !missing(value)).ifPresent(builder::name);
+                if (missing(waypoint.getComment().orElse(null))) source.getComment().filter(value -> !missing(value)).ifPresent(builder::cmt);
+                if (missing(waypoint.getDescription().orElse(null))) source.getDescription().filter(value -> !missing(value)).ifPresent(builder::desc);
+                if (missing(waypoint.getSource().orElse(null))) source.getSource().filter(value -> !missing(value)).ifPresent(builder::src);
+                if (missing(waypoint.getSymbol().orElse(null))) source.getSymbol().filter(value -> !missing(value)).ifPresent(builder::sym);
+                if (missing(region) && !missing(donor.region())) region = donor.region();
+                waypoint = builder.build();
+                transferMemberships(connection, COLLECTION_MEMBERSHIP_TABLE, "collection_id", survivorId, donor.id());
+                transferMemberships(connection, TAG_MEMBERSHIP_TABLE, "tag_id", survivorId, donor.id());
+            }
+            try (PreparedStatement statement = connection.prepareStatement(UPDATE_WAYPOINT)) {
+                bindWaypoint(statement, waypoint, 1);
+                statement.setLong(9, survivorId);
+                statement.executeUpdate();
+            }
+            try (PreparedStatement statement = connection.prepareStatement("UPDATE " + POI_TABLE
+                    + " SET \"region\" = ? WHERE \"id\" = ?")) {
+                statement.setString(1, region);
+                statement.setLong(2, survivorId);
+                statement.executeUpdate();
+            }
+            try (PreparedStatement statement = connection.prepareStatement("DELETE FROM " + POI_TABLE + " WHERE \"id\" = ?")) {
+                for (Entry entry : deleted) {
+                    statement.setLong(1, entry.id());
+                    statement.executeUpdate();
+                }
+            }
+            return find(connection, survivorId);
+        });
+        notifyObservers(new ChangeEvent(ChangeType.UPDATE, updated));
+        for (Entry entry : deleted) notifyObservers(new ChangeEvent(ChangeType.DELETE, entry));
+        return updated;
+    }
+
+    private static boolean missing(String value) {
+        return value == null || value.isBlank();
+    }
+
+    private static void transferMemberships(Connection connection, String table, String column, long survivorId,
+                                            long donorId) throws SQLException {
+        String sql = "INSERT INTO " + table + " (poi_id, " + column + ") SELECT ?, d." + column
+                + " FROM " + table + " d WHERE d.poi_id = ? AND NOT EXISTS (SELECT 1 FROM " + table
+                + " s WHERE s.poi_id = ? AND s." + column + " = d." + column + ")";
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setLong(1, survivorId);
+            statement.setLong(2, donorId);
+            statement.setLong(3, survivorId);
+            statement.executeUpdate();
+        }
     }
 
     /**

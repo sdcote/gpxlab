@@ -32,7 +32,8 @@ public class LauncherApp extends Application {
             new LauncherCommand("GPX Simplifier", "Simplify GPX tracks while preserving their centerline.", SimplifyGPX::display),
             new LauncherCommand("Add POIs", "Add points of interest near GPX tracks.", AddPois::display),
             new LauncherCommand("Load Points", "Import GPX waypoints into the points repository.", LoadPoints::display),
-            new LauncherCommand("Get Points", "Search and export points from the repository.", GetPoints::display));
+            new LauncherCommand("Get Points", "Search and export points from the repository.", GetPoints::display),
+            new LauncherCommand("Dedup Points", "Find and merge duplicate repository points.", DedupPoints::display));
 
     public static void main(String[] args) {
         launch(args);
