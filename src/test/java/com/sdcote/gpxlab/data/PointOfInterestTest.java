@@ -455,8 +455,9 @@ class PointOfInterestTest {
         Entry point = PointOfInterest.insert(waypoint(1, 2, "Old"), "Old region");
         Entry other = PointOfInterest.insert(waypoint(3, 4, "Other"));
         PointOfInterest.createCollection("old", null);
-        PointOfInterest.createCollection("new", null);
+        CollectionInfo existing = PointOfInterest.createCollection("new", "Keep description");
         PointOfInterest.addToCollection(point.id(), "old");
+        PointOfInterest.addToCollection(other.id(), "new");
         PointOfInterest.addTag(point.id(), "old tag");
         PointOfInterest.addTag(other.id(), "old tag");
         List<ChangeEvent> events = new ArrayList<>();
@@ -469,12 +470,15 @@ class PointOfInterestTest {
         PointOfInterest.addObserver(observer);
         try {
             Entry updated = PointOfInterest.update(point.id(), waypoint(5, 6, "New"), "New region",
-                    List.of("new tag", "new tag"), List.of("new", "new")).orElseThrow();
+                    List.of("new tag", "new tag"), List.of("new", "created", "created")).orElseThrow();
             assertEquals("New", updated.waypoint().getName().orElseThrow());
             assertEquals(5, updated.waypoint().getLatitude().doubleValue());
             assertEquals("New region", updated.region());
             assertEquals(point.createdAt(), updated.createdAt());
-            assertEquals(List.of(List.of("new tag"), List.of("new")), observed);
+            assertEquals(List.of(List.of("new tag"), List.of("created", "new")), observed);
+            assertEquals(List.of(existing), PointOfInterest.collectionsFor(other.id()));
+            assertTrue(PointOfInterest.findCollections().contains(existing));
+            assertNull(PointOfInterest.collectionsFor(point.id()).getFirst().description());
             assertEquals(List.of("old tag"), PointOfInterest.tagsFor(other.id()));
             assertEquals(1, events.size());
             assertEquals(ChangeType.UPDATE, events.getFirst().type());
@@ -483,6 +487,8 @@ class PointOfInterestTest {
             assertNull(PointOfInterest.find(point.id()).orElseThrow().region());
             assertTrue(PointOfInterest.tagsFor(point.id()).isEmpty());
             assertTrue(PointOfInterest.collectionsFor(point.id()).isEmpty());
+            assertEquals(List.of("created", "new", "old"), PointOfInterest.findCollections().stream()
+                    .map(CollectionInfo::name).toList());
             assertEquals(2, events.size());
         } finally {
             PointOfInterest.removeObserver(observer);
@@ -504,6 +510,7 @@ class PointOfInterestTest {
         PointOfInterest.addObserver(observer);
         try {
             assertTrue(PointOfInterest.update(999999, replacement, null, List.of("unused"), List.of("missing")).isEmpty());
+            assertEquals(List.of("new", "old"), PointOfInterest.findCollections().stream().map(CollectionInfo::name).toList());
             assertThrows(IllegalArgumentException.class, () -> PointOfInterest.update(0, replacement, null, List.of(), List.of()));
             assertThrows(NullPointerException.class, () -> PointOfInterest.update(point.id(), null, null, List.of(), List.of()));
             assertThrows(NullPointerException.class, () -> PointOfInterest.update(point.id(), replacement, null, null, List.of()));
@@ -514,15 +521,13 @@ class PointOfInterestTest {
                     List.of(" "), List.of()));
             assertThrows(IllegalArgumentException.class, () -> PointOfInterest.update(point.id(), replacement, null,
                     List.of(), List.of("x".repeat(513))));
-            assertThrows(IllegalArgumentException.class, () -> PointOfInterest.update(point.id(), replacement, null,
-                    List.of("new tag"), List.of("missing")));
             try (Connection connection = DriverManager.getConnection(databaseUrl(), "sa", "");
                  Statement statement = connection.createStatement()) {
                 statement.execute("ALTER TABLE poi_repository_collection_membership ADD CONSTRAINT reject_membership "
                         + "CHECK (collection_id <> (SELECT collection_id FROM poi_repository_collections WHERE name = 'new'))");
             }
             assertThrows(RepositoryException.class, () -> PointOfInterest.update(point.id(), replacement, "New region",
-                    List.of("new tag"), List.of("new")));
+                    List.of("new tag"), List.of("created", "new")));
             assertEquals(before, PointOfInterest.find(point.id()).orElseThrow());
             assertEquals(List.of("old tag"), PointOfInterest.tagsFor(point.id()));
             assertEquals(List.of("old tag"), PointOfInterest.findTags());

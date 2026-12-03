@@ -217,16 +217,17 @@ public abstract class PointOfInterest {
 
     /**
      * Replaces a waypoint, its region, and its complete tag and collection assignments atomically.
-     * Duplicate names are ignored, unused tags are retained, and collections must already exist.
+     * Duplicate names are ignored, unused tags and collections are retained, and missing collections
+     * are created without descriptions in the same transaction.
      * A successful update emits one event after commit.
      *
      * @param id positive database record identifier
      * @param waypoint replacement waypoint
      * @param region replacement region, or null to clear it
      * @param tags desired exact tag names; empty clears assignments
-     * @param collections desired exact existing collection names; empty clears assignments
+     * @param collections desired exact collection names; empty clears assignments
      * @return the updated record, or empty when the POI does not exist
-     * @throws IllegalArgumentException if the ID or a name is invalid, or a collection is missing
+     * @throws IllegalArgumentException if the ID or a name is invalid
      * @throws NullPointerException if the waypoint, a collection of names, or a name is null
      * @throws RepositoryException if a database operation fails
      */
@@ -249,7 +250,15 @@ public abstract class PointOfInterest {
                 statement.executeUpdate();
             }
             List<Long> collectionIds = new ArrayList<>();
-            for (String name : collectionNames) collectionIds.add(requireCollectionId(connection, name));
+            for (String name : collectionNames) {
+                try (PreparedStatement statement = connection.prepareStatement("INSERT INTO " + COLLECTION_TABLE
+                        + " (name) SELECT ? WHERE NOT EXISTS (SELECT 1 FROM " + COLLECTION_TABLE + " WHERE name = ?)")) {
+                    statement.setString(1, name);
+                    statement.setString(2, name);
+                    statement.executeUpdate();
+                }
+                collectionIds.add(requireCollectionId(connection, name));
+            }
             for (String table : List.of(TAG_MEMBERSHIP_TABLE, COLLECTION_MEMBERSHIP_TABLE)) {
                 try (PreparedStatement statement = connection.prepareStatement("DELETE FROM " + table + " WHERE poi_id = ?")) {
                     statement.setLong(1, id);

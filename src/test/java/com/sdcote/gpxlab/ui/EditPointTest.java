@@ -47,28 +47,38 @@ class EditPointTest {
                 DialogPane pane = dialog.getDialogPane();
                 TextArea comment = nodes(pane.getContent(), TextArea.class).getFirst();
                 comment.setText("first\nsecond");
-                nodes(pane.getContent(), CheckBox.class).stream().filter(c -> c.getText().equals("category"))
-                        .findFirst().orElseThrow().setSelected(true);
-                TextField newTag = nodes(pane.getContent(), TextField.class).stream()
-                        .filter(t -> "New tag name".equals(t.getPromptText())).findFirst().orElseThrow();
+                TextField category = (TextField) pane.lookup("#category-search");
+                category.setText("categ");
+                assertEquals(java.util.List.of("category"), list(pane, "category-suggestions").getItems());
+                category.fireEvent(new javafx.event.ActionEvent());
+                TextField newTag = (TextField) pane.lookup("#tag-search");
                 newTag.setText("tag");
-                nodes(pane.getContent(), Button.class).stream().filter(b -> b.getText().equals("Add Tag"))
-                        .findFirst().orElseThrow().fire();
+                newTag.fireEvent(new javafx.event.ActionEvent());
                 button(pane, "Save").fire();
                 assertTrue(dialog.isShowing());
                 assertEquals("first\nsecond", PointOfInterest.find(entry.id()).orElseThrow().waypoint().getComment().orElseThrow());
                 assertEquals(Set.of("tag"), Set.copyOf(PointOfInterest.tagsFor(entry.id())));
                 assertEquals("category", PointOfInterest.collectionsFor(entry.id()).getFirst().name());
+                category.setText("brand new");
+                category.fireEvent(new javafx.event.ActionEvent());
+                button(pane, "Save").fire();
+                assertTrue(PointOfInterest.findCollections().stream().anyMatch(c -> c.name().equals("brand new")));
+                assertEquals(Set.of("category", "brand new"), PointOfInterest.collectionsFor(entry.id()).stream()
+                        .map(c -> c.name()).collect(java.util.stream.Collectors.toSet()));
+                deleteFirst(list(pane, "category-applied"));
+                deleteFirst(list(pane, "tag-applied"));
+                button(pane, "Save").fire();
+                assertTrue(PointOfInterest.findCollections().stream().anyMatch(c -> c.name().equals("brand new")));
+                assertTrue(PointOfInterest.findTags().contains("tag"));
+                assertTrue(PointOfInterest.tagsFor(entry.id()).isEmpty());
                 PointOfInterest.createCollection("new category", null);
                 PointOfInterest.update(entry.id(), WayPoint.builder().lat(3).lon(4).cmt("external").build(),
                         null, Set.of("external tag"), Set.of("new category"));
                 button(pane, "Revert").fire();
                 assertTrue(dialog.isShowing());
                 assertEquals("external", comment.getText());
-                assertTrue(nodes(pane.getContent(), CheckBox.class).stream()
-                        .anyMatch(c -> c.getText().equals("new category") && c.isSelected()));
-                assertTrue(nodes(pane.getContent(), CheckBox.class).stream()
-                        .anyMatch(c -> c.getText().equals("external tag") && c.isSelected()));
+                assertEquals(java.util.List.of("new category"), list(pane, "category-applied").getItems());
+                assertEquals(java.util.List.of("external tag"), list(pane, "tag-applied").getItems());
                 comment.setText("dirty");
                 answerConfirmation(ButtonType.NO);
                 button(pane, "Dismiss").fire();
@@ -124,6 +134,67 @@ class EditPointTest {
     private static Button button(DialogPane pane, String name) {
         return (Button) pane.lookupButton(pane.getButtonTypes().stream()
                 .filter(type -> type.getText().equals(name)).findFirst().orElseThrow());
+    }
+
+    /** Finds a membership list by its stable identifier. */
+    @SuppressWarnings("unchecked")
+    private static ListView<String> list(DialogPane pane, String id) {
+        return (ListView<String>) pane.lookup("#" + id);
+    }
+
+    /** Fires the context-menu delete action on the first applied membership. */
+    private static void deleteFirst(ListView<String> list) {
+        ListCell<String> cell = list.getCellFactory().call(list);
+        cell.updateListView(list);
+        cell.updateIndex(0);
+        cell.getContextMenu().getItems().getFirst().fire();
+    }
+
+    /** Checks suggestion selection, layout growth, and that resizing alone is not an edit. */
+    @Test
+    void suggestionsAndResizeDoNotDirtyTheForm(@TempDir Path directory) throws Exception {
+        PointOfInterest.setDatabasePath(directory.resolve("points"));
+        try {
+            var entry = PointOfInterest.insert(WayPoint.builder().lat(1).lon(2).build());
+            var other = PointOfInterest.insert(WayPoint.builder().lat(3).lon(4).build());
+            PointOfInterest.addTag(other.id(), "Existing tag");
+            FutureTask<Void> task = new FutureTask<>(() -> {
+                EditPoint dialog = new EditPoint(null, entry.id());
+                dialog.show();
+                DialogPane pane = dialog.getDialogPane();
+                var content = (javafx.scene.layout.HBox) pane.getContent();
+                var map = nodes(content, javafx.scene.web.WebView.class).getFirst();
+                content.resize(900, 600); content.layout();
+                double width = map.getWidth();
+                content.resize(1200, 700); content.layout();
+                assertTrue(map.getWidth() > width);
+                answerConfirmation(ButtonType.NO);
+                button(pane, "Dismiss").fire();
+                assertFalse(dialog.isShowing());
+
+                EditPoint second = new EditPoint(null, entry.id());
+                second.show();
+                DialogPane secondPane = second.getDialogPane();
+                TextField search = (TextField) secondPane.lookup("#tag-search");
+                search.setText("exist");
+                ListView<String> suggestions = list(secondPane, "tag-suggestions");
+                assertEquals(java.util.List.of("Existing tag"), suggestions.getItems());
+                ListCell<String> cell = suggestions.getCellFactory().call(suggestions);
+                cell.updateListView(suggestions); cell.updateIndex(0);
+                cell.fireEvent(new javafx.scene.input.MouseEvent(javafx.scene.input.MouseEvent.MOUSE_CLICKED,
+                        0, 0, 0, 0, javafx.scene.input.MouseButton.PRIMARY, 2,
+                        false, false, false, false, true, false, false, true, false, false, null));
+                assertEquals(java.util.List.of("Existing tag"), list(secondPane, "tag-applied").getItems());
+                button(secondPane, "Save").fire();
+                assertEquals(java.util.List.of("Existing tag"), PointOfInterest.tagsFor(entry.id()));
+                button(secondPane, "Dismiss").fire();
+                return null;
+            });
+            Platform.runLater(task);
+            task.get(30, TimeUnit.SECONDS);
+        } finally {
+            PointOfInterest.shutdown();
+        }
     }
 
     /** Collects controls of a given type in a scene graph. */

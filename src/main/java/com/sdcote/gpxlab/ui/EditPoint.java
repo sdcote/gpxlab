@@ -4,6 +4,7 @@ import com.sdcote.gpxlab.data.PointOfInterest;
 import com.sdcote.gpxlab.data.PointOfInterest.Entry;
 import com.sdcote.gpxlab.poi.Poi;
 import io.jenetics.jpx.WayPoint;
+import javafx.application.Platform;
 import javafx.concurrent.Worker;
 import javafx.event.ActionEvent;
 import javafx.geometry.Insets;
@@ -20,8 +21,7 @@ public final class EditPoint extends Dialog<Void> {
     private final TextField latitude = new TextField(), longitude = new TextField(), elevation = new TextField();
     private final TextField name = new TextField(), source = new TextField(), symbol = new TextField(), region = new TextField();
     private final TextArea comment = new TextArea(), description = new TextArea();
-    private final Map<String, CheckBox> tags = new LinkedHashMap<>(), collections = new LinkedHashMap<>();
-    private final VBox tagList = new VBox(4), collectionList = new VBox(4);
+    private final MembershipEditor tags = new MembershipEditor("tag"), collections = new MembershipEditor("category");
     private final WebView map = new WebView();
     private final Label status = new Label();
     private State saved;
@@ -55,22 +55,16 @@ public final class EditPoint extends Dialog<Void> {
                 new Field("Source", source), new Field("Symbol", symbol), new Field("Region", region),
                 new Field("Comment", comment), new Field("Description", description))) {
             Label label = new Label(pair.label()); label.setLabelFor(pair.control());
+            label.setMinWidth(Region.USE_PREF_SIZE);
             fields.add(label, 0, row); fields.add(pair.control(), 1, row++);
             GridPane.setHgrow(pair.control(), Priority.ALWAYS);
         }
         comment.setPrefRowCount(3); description.setPrefRowCount(3);
-        TextField newTag = new TextField(); newTag.setPromptText("New tag name");
-        Button addTag = new Button("Add Tag");
-        addTag.setOnAction(event -> {
-            String value = newTag.getText().strip();
-            if (value.isEmpty() || value.length() > 512) { status.setText("Tag names must be 1 to 512 characters."); return; }
-            addChoice(tags, tagList, value); tags.get(value).setSelected(true); newTag.clear();
-        });
-        VBox form = new VBox(10, fields, new Label("Tags"), tagList, new HBox(8, newTag, addTag),
-                new Label("Categories (collections)"), collectionList, status);
+        VBox form = new VBox(10, fields, new Label("Tags"), tags, new Label("Categories"), collections, status);
         form.setPadding(new Insets(16));
         ScrollPane scroll = new ScrollPane(form); scroll.setFitToWidth(true); scroll.setPrefViewportWidth(430);
-        map.setPrefSize(420, 400);
+        scroll.setMinWidth(320); scroll.setMaxWidth(480);
+        map.setMinSize(200, 200); map.setPrefSize(420, 400); map.setMaxSize(Double.MAX_VALUE, Double.MAX_VALUE);
         map.getEngine().getLoadWorker().stateProperty().addListener((o, old, state) -> {
             if (state == Worker.State.SUCCEEDED) renderMap();
         });
@@ -80,7 +74,9 @@ public final class EditPoint extends Dialog<Void> {
         map.widthProperty().addListener((o, old, value) -> resizeMap());
         map.heightProperty().addListener((o, old, value) -> resizeMap());
         map.getEngine().load(Objects.requireNonNull(EditPoint.class.getResource("poi-map.html")).toExternalForm());
-        getDialogPane().setContent(new HBox(10, scroll, map));
+        HBox content = new HBox(10, scroll, map);
+        HBox.setHgrow(map, Priority.ALWAYS);
+        getDialogPane().setContent(content);
         ButtonType save = new ButtonType("Save", ButtonBar.ButtonData.APPLY);
         ButtonType revert = new ButtonType("Revert", ButtonBar.ButtonData.OTHER);
         ButtonType dismiss = new ButtonType("Dismiss", ButtonBar.ButtonData.OTHER);
@@ -109,35 +105,18 @@ public final class EditPoint extends Dialog<Void> {
         Set<String> assignedCollections = new LinkedHashSet<>();
         PointOfInterest.collectionsFor(id).forEach(item -> assignedCollections.add(item.name()));
         State loaded = State.from(entry, assignedTags, assignedCollections);
-        tags.clear(); tagList.getChildren().clear();
-        collections.clear(); collectionList.getChildren().clear();
-        tagNames.forEach(tag -> addChoice(tags, tagList, tag));
-        collectionNames.forEach(item -> addChoice(collections, collectionList, item));
-        assignedTags.forEach(tag -> addChoice(tags, tagList, tag));
-        assignedCollections.forEach(item -> addChoice(collections, collectionList, item));
+        tags.load(tagNames, assignedTags);
+        collections.load(collectionNames, assignedCollections);
         saved = loaded;
         restore();
     }
 
-    /** Adds a choice once, preserving its exact repository name. */
-    private static void addChoice(Map<String, CheckBox> choices, VBox list, String value) {
-        if (!choices.containsKey(value)) {
-            CheckBox box = new CheckBox(value); choices.put(value, box); list.getChildren().add(box);
-        }
-    }
-
-    /** Returns the currently selected relationship names. */
-    private static Set<String> selected(Map<String, CheckBox> choices) {
-        Set<String> result = new LinkedHashSet<>();
-        choices.forEach((value, box) -> { if (box.isSelected()) result.add(value); });
-        return result;
-    }
 
     /** Captures the complete editable state without requiring valid numeric input. */
     private State current() {
         return new State(latitude.getText(), longitude.getText(), elevation.getText(), name.getText(),
                 comment.getText(), description.getText(), source.getText(), symbol.getText(), region.getText(),
-                selected(tags), selected(collections));
+                tags.selected(), collections.selected());
     }
 
     /** Restores the last successfully saved state. */
@@ -145,8 +124,8 @@ public final class EditPoint extends Dialog<Void> {
         latitude.setText(saved.latitude()); longitude.setText(saved.longitude()); elevation.setText(saved.elevation());
         name.setText(saved.name()); comment.setText(saved.comment()); description.setText(saved.description());
         source.setText(saved.source()); symbol.setText(saved.symbol()); region.setText(saved.region());
-        tags.forEach((value, box) -> box.setSelected(saved.tags().contains(value)));
-        collections.forEach((value, box) -> box.setSelected(saved.collections().contains(value)));
+        tags.setSelected(saved.tags());
+        collections.setSelected(saved.collections());
         status.setText("");
     }
 
@@ -167,6 +146,8 @@ public final class EditPoint extends Dialog<Void> {
             Entry updated = PointOfInterest.update(id, waypoint, emptyToNull(state.region()), state.tags(), state.collections())
                     .orElseThrow(() -> new IllegalStateException("The point no longer exists."));
             saved = State.from(updated, state.tags(), state.collections());
+            tags.catalog.addAll(state.tags().stream().filter(item -> !tags.catalog.contains(item)).toList());
+            collections.catalog.addAll(state.collections().stream().filter(item -> !collections.catalog.contains(item)).toList());
             restore(); status.setText("Changes saved.");
         } catch (RuntimeException exception) {
             status.setText("Could not save: " + exception.getMessage());
@@ -187,9 +168,11 @@ public final class EditPoint extends Dialog<Void> {
 
     /** Keeps the embedded Leaflet map aligned with its viewport. */
     private void resizeMap() {
-        if (map.getEngine().getLoadWorker().getState() == Worker.State.SUCCEEDED) {
-            try { map.getEngine().executeScript("resizeMap()"); } catch (RuntimeException ignored) { }
-        }
+        Platform.runLater(() -> {
+            if (map.getEngine().getLoadWorker().getState() == Worker.State.SUCCEEDED) {
+                try { map.getEngine().executeScript("resizeMap()"); } catch (RuntimeException ignored) { }
+            }
+        });
     }
 
     /** Parses a finite coordinate in the supplied symmetric range. */
@@ -201,6 +184,105 @@ public final class EditPoint extends Dialog<Void> {
 
     /** Converts an empty optional field to the repository's null representation. */
     private static String emptyToNull(String text) { return text.isEmpty() ? null : text; }
+
+    /** Compact staged membership editor with searchable repository suggestions. */
+    private final class MembershipEditor extends VBox {
+        private final TextField search = new TextField();
+        private final ListView<String> applied = new ListView<>();
+        private final ListView<String> suggestions = new ListView<>();
+        private final List<String> catalog = new ArrayList<>();
+        private final String kind;
+
+        /** Creates a membership editor for the named relationship kind.
+         * @param kind singular name used in prompts and validation messages
+         */
+        private MembershipEditor(String kind) {
+            super(4);
+            this.kind = kind;
+            search.setPromptText("Search or add " + kind);
+            search.setId(kind + "-search");
+            applied.setId(kind + "-applied");
+            suggestions.setId(kind + "-suggestions");
+            applied.setPrefHeight(76); applied.setMinHeight(76); applied.setMaxHeight(76);
+            suggestions.setPrefHeight(76); suggestions.setMinHeight(76); suggestions.setMaxHeight(76);
+            suggestions.setVisible(false); suggestions.setManaged(false);
+            search.textProperty().addListener((o, old, value) -> updateSuggestions());
+            search.setOnAction(event -> {
+                String value = search.getText().strip();
+                if (!suggestions.getItems().isEmpty()) {
+                    value = suggestions.getItems().stream().filter(item -> item.equalsIgnoreCase(valueFromSearch()))
+                            .findFirst().orElse(suggestions.getItems().getFirst());
+                }
+                add(value);
+            });
+            suggestions.setCellFactory(view -> {
+                ListCell<String> cell = new ListCell<>() {
+                    @Override protected void updateItem(String item, boolean empty) {
+                        super.updateItem(item, empty);
+                        setText(empty ? null : item);
+                    }
+                };
+                cell.setOnMouseClicked(event -> {
+                    if (!cell.isEmpty() && event.getButton() == javafx.scene.input.MouseButton.PRIMARY && event.getClickCount() == 2)
+                        add(cell.getItem());
+                });
+                return cell;
+            });
+            applied.setCellFactory(view -> {
+                ListCell<String> cell = new ListCell<>() {
+                    @Override protected void updateItem(String item, boolean empty) {
+                        super.updateItem(item, empty);
+                        setText(empty ? null : item);
+                        setContextMenu(empty ? null : getProperties().get("menu") instanceof ContextMenu menu ? menu : null);
+                    }
+                };
+                MenuItem delete = new MenuItem("Remove");
+                delete.setOnAction(event -> applied.getItems().remove(cell.getItem()));
+                cell.getProperties().put("menu", new ContextMenu(delete));
+                return cell;
+            });
+            getChildren().addAll(search, suggestions, applied);
+        }
+
+        /** Returns the trimmed search text for matching. @return entered name */
+        private String valueFromSearch() { return search.getText().strip(); }
+
+        /** Refreshes matching unassigned names without changing the staged membership. */
+        private void updateSuggestions() {
+            String query = valueFromSearch().toLowerCase(Locale.ROOT);
+            suggestions.getItems().setAll(query.isEmpty() ? List.of() : catalog.stream()
+                    .filter(item -> item.toLowerCase(Locale.ROOT).contains(query) && !applied.getItems().contains(item)).toList());
+            boolean visible = !suggestions.getItems().isEmpty();
+            suggestions.setVisible(visible); suggestions.setManaged(visible);
+        }
+
+        /** Stages a valid name for assignment. @param value name to assign */
+        private void add(String value) {
+            if (value.isEmpty() || value.length() > 512) {
+                status.setText(kind + " names must be 1 to 512 characters.");
+                return;
+            }
+            if (!applied.getItems().contains(value)) applied.getItems().add(value);
+            search.clear();
+            status.setText("");
+        }
+
+        /** Replaces the catalog and staged assignments after a successful reload.
+         * @param names available names
+         * @param selected assigned names
+         */
+        private void load(Collection<String> names, Set<String> selected) {
+            catalog.clear(); catalog.addAll(names);
+            setSelected(selected);
+            search.clear();
+        }
+
+        /** Replaces staged assignments. @param names assigned names */
+        private void setSelected(Set<String> names) { applied.getItems().setAll(names.stream().sorted().toList()); }
+
+        /** Returns staged assignments. @return independent set of names */
+        private Set<String> selected() { return Set.copyOf(applied.getItems()); }
+    }
 
     /** A label and its corresponding form control. */
     private record Field(String label, Control control) { }
