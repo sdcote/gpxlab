@@ -1,6 +1,7 @@
 package com.sdcote.gpxlab.ui;
 
 import com.sdcote.gpxlab.ErrorDialog;
+import com.sdcote.gpxlab.data.PointOfInterest;
 import com.sdcote.gpxlab.data.PointOfInterest.Entry;
 import coyote.commons.log.Log;
 import javafx.animation.PauseTransition;
@@ -35,7 +36,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.function.Function;
 
-/** Read-only results and export actions for a completed Get Points search. */
+/** Results and actions for a completed Get Points search. */
 public final class GetPointsResultsDialog extends Dialog<Void> {
     /** Formats understood by the results actions. */
     public enum Format {
@@ -101,6 +102,23 @@ public final class GetPointsResultsDialog extends Dialog<Void> {
                     showError("Could not view point on map", exception);
                 }
             });
+            MenuItem edit = new MenuItem("Edit");
+            edit.setOnAction(event -> {
+                Entry point = row.getItem();
+                if (point == null) return;
+                try {
+                    EditPoint.showAndWait(point.id(), getDialogPane().getScene().getWindow());
+                    var refreshed = PointOfInterest.find(point.id());
+                    int index = table.getItems().indexOf(point);
+                    if (index >= 0) {
+                        if (refreshed.isPresent()) table.getItems().set(index, refreshed.get());
+                        else table.getItems().remove(index);
+                        updateCount();
+                    }
+                } catch (Exception exception) {
+                    showError("Could not edit point", exception);
+                }
+            });
             row.setOnMouseClicked(event -> {
                 if (!row.isEmpty() && event.getButton() == javafx.scene.input.MouseButton.PRIMARY
                         && event.getClickCount() == 2) map.fire();
@@ -115,7 +133,7 @@ public final class GetPointsResultsDialog extends Dialog<Void> {
                     showError("Could not manage point tags", exception);
                 }
             });
-            ContextMenu menu = new ContextMenu(map, tags, selectAll, selectNone);
+            ContextMenu menu = new ContextMenu(map, edit, tags, selectAll, selectNone);
             row.contextMenuProperty().bind(javafx.beans.binding.Bindings.when(row.emptyProperty())
                     .then((ContextMenu) null).otherwise(menu));
             return row;

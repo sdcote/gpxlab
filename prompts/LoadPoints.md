@@ -54,3 +54,61 @@ the symbol name should be normalized to `cycling`, with the rest of the URL disc
 
 Any unexpected behavior or events shall generate warning log messages. Any behavior or events preventing successful completion of processing shall result in error log messages in addition to the display of the Error Dialog.
 
+---
+
+Update the `LoadPoints` task to recognize regions in any waypoint GPX extensions. The `<extensions>.<gpxx:WaypointExtension>.<gpxx:Address>.<gpxx:State>` should be considered the `region` for the waypoint and take prescedence when setting the region of the POI. The `region` should also be used if the extension is specified without the namespace: `<extensions>.<WaypointExtension>.<Address>.<State>` .
+
+---
+
+### LoadPoints - Batch mode
+
+Update the `LoadPoints` task to allow the user to select a directory as well as a file name. If a user selects a directory, LoadPoints loads all the GPX files in that directory and processes all the file as one batch.
+
+The batch load is NOT recursive. Only the specified directory is to be processed. Subdirectories of the specified directory are not to be processed. THis implies that only one directory is processed at a time and that the user will move any files out of that directory after it has been loaded.
+
+#### Auto Tagging
+
+When in batch mode, the `LoadPoints` task shall use the base name of the file to create tags that are applied to the loaded points in that file.
+
+The base names of the files (path and extenstion are excluded) are used to generate Tags that are applied to the points loaded from that file. The base file name is parsed into separate tokens. Tokens are strings delimited with spaces, underlines, hyphens, parentheses (open and closed), or dashes.
+
+All open and closed parentheses are to be stripped from the token before any processing checks. A token of "(1)" should be evaluated a simply "1". A token of "(revised)" should be evaluated as "revised".
+
+Single quotes and apostrophes are to be stripped from tags. The token "Henry's" should be normalized to "Henrys"
+
+All tokens are to be capitalized. THe first letter of all tokens shall be upper-case and all subsequent characters are to be lower-case.
+
+Tokens representing english language articles like "a" and "the" are ignored.
+
+Tokens representing english language prepositions like "of", "at", and "in" are ignored.
+
+Numbers, by them selves, are not to be used as tokens. For example, a token of "(1)" should be evaluated at "1" since parentheses are stripped from the token as the fist step in processing. since the token of "1" is a numeric, is is not to be used as a token.
+
+Single characters are not to be considered tokens. Tokens are always two or more characters.
+
+Punctuation and special characters are not to be considered tokens. 
+
+Any token containing more than one decimal point shall not be considered a numeric. 
+
+Tags derived from tokens are to be added to the token database only if they do not exist. There shall never be duplicate tokens in the global collection of tokens. This implies that before a token is added to the database of tokens, it is checked to see if it already exists. If the token does not exist in the system, it is added. If the token already exists, the existing token is used.
+
+The following list of words (case-insensitive) are not to be used as tokens:
+
+- Area
+- Areas
+- GPX
+- Region
+- Regions
+- List
+- Lists
+
+#### Auto Regions
+
+If the `LoadPoints` task is running in batch mode, it will use the tokens of the base name of the file currently being processed to discover the region for the point and if there is no region assigned in the GPX `wpt` element shall use that discovered region token to update the region of the POI.
+
+State names (case insensitive) and two-letter state abbreviations (case-sensitive) are used to populate the "Region" for the point and are not to be used as a tag. If the base  name of a file contains the tokens "maine" or "ME" the batch mode shall recognize that file as contaning points for the region of "Maine" and use that state as that points `region`. State names must NOT override state names found in GPX extensions. If a GPX `wpt` element contains `<extensions>.<gpxx:WaypointExtension>.<gpxx:Address>.<gpxx:State>` that `State` value should be used and not the token discovered in the base name of the file.
+
+---
+
+
+

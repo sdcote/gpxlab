@@ -12,6 +12,7 @@ import javafx.scene.control.TextField;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.VBox;
+import javafx.stage.DirectoryChooser;
 import javafx.stage.FileChooser;
 import javafx.stage.Window;
 
@@ -24,16 +25,16 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 
-/** Dialog for selecting a GPX file and values to apply to every imported point. */
+/** Dialog for selecting a GPX file or directory and values to apply to imported points. */
 public final class LoadPointsParametersDialog extends Dialog<LoadPointsParametersDialog.Parameters> {
     private static final String LABEL_STYLE = "-fx-text-fill: #ffffff;";
     private static final String BUTTON_STYLE = "-fx-background-color: #3c3f41; -fx-text-fill: #ffffff;";
     private static final String VALIDATION_STYLE = "-fx-text-fill: #ff8080;";
 
     /**
-     * The selected input file and optional metadata applied to imported points.
+     * The selected input file or directory and optional metadata applied to imported points.
      *
-     * @param path GPX file to import
+     * @param path GPX file or non-recursive directory to import
      * @param region optional region assigned to every point
      * @param symbol optional symbol overriding waypoint symbols
      * @param tags tags assigned to every point
@@ -72,29 +73,37 @@ public final class LoadPointsParametersDialog extends Dialog<LoadPointsParameter
         ButtonType execute = new ButtonType("Execute", ButtonBar.ButtonData.OK_DONE);
         getDialogPane().getButtonTypes().addAll(execute, ButtonType.CANCEL);
 
-        Label fileLabel = label("GPX file:");
+        Label fileLabel = label("GPX file or directory:");
         TextField fileField = new TextField(initialPath == null ? "" : initialPath.toString());
-        fileField.setPromptText("GPX file path");
-        Button browse = new Button("Browse");
-        browse.setStyle(BUTTON_STYLE);
-        browse.setOnAction(event -> {
+        fileField.setPromptText("GPX file or directory path");
+        Button browseFile = new Button("Browse File");
+        browseFile.setStyle(BUTTON_STYLE);
+        browseFile.setOnAction(event -> {
             FileChooser chooser = new FileChooser();
             chooser.setTitle("Select GPX File");
             chooser.getExtensionFilters().add(new FileChooser.ExtensionFilter("GPX Files", "*.gpx", "*.GPX"));
             File selected = chooser.showOpenDialog(getDialogPane().getScene().getWindow());
             if (selected != null) fileField.setText(selected.toPath().toAbsolutePath().normalize().toString());
         });
-        HBox fileBox = new HBox(10, fileField, browse);
+        Button browseDirectory = new Button("Browse Directory");
+        browseDirectory.setStyle(BUTTON_STYLE);
+        browseDirectory.setOnAction(event -> {
+            DirectoryChooser chooser = new DirectoryChooser();
+            chooser.setTitle("Select GPX Directory");
+            File selected = chooser.showDialog(getDialogPane().getScene().getWindow());
+            if (selected != null) fileField.setText(selected.toPath().toAbsolutePath().normalize().toString());
+        });
+        HBox fileBox = new HBox(10, fileField, browseFile, browseDirectory);
         fileBox.setAlignment(Pos.CENTER_LEFT);
         HBox.setHgrow(fileField, Priority.ALWAYS);
 
-        Label regionLabel = label("Region (optional):");
+        Label regionLabel = label("Region fallback (optional):");
         TextField regionField = new TextField(initialRegion == null ? "" : initialRegion);
-        regionField.setPromptText("e.g. State or province");
+        regionField.setPromptText("Used when no extension State or filename state is found");
         Label symbolLabel = label("Symbol (optional):");
         TextField symbolField = new TextField(initialSymbol == null ? "" : initialSymbol);
         symbolField.setPromptText("Overrides waypoint symbols");
-        Label tagsLabel = label("Tags (optional, one per line):");
+        Label tagsLabel = label("Tags (optional, one per line; plus filename tags in batch):");
         TextArea tagsArea = textArea(initialTags);
         Label collectionsLabel = label("Collections (optional, one per line):");
         TextArea collectionsArea = textArea(initialCollections);
@@ -111,8 +120,9 @@ public final class LoadPointsParametersDialog extends Dialog<LoadPointsParameter
         getDialogPane().lookupButton(execute).addEventFilter(javafx.event.ActionEvent.ACTION, event -> {
             try {
                 Path path = Path.of(fileField.getText().trim());
-                if (fileField.getText().isBlank() || !Files.isRegularFile(path) || !Files.isReadable(path)) {
-                    validation.setText("Choose a readable GPX file.");
+                if (fileField.getText().isBlank() || !Files.isReadable(path)
+                        || (!Files.isRegularFile(path) && !Files.isDirectory(path))) {
+                    validation.setText("Choose a readable GPX file or directory.");
                     event.consume();
                 }
             } catch (InvalidPathException exception) {

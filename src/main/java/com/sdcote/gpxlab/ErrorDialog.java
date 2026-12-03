@@ -300,7 +300,15 @@ public class ErrorDialog extends Stage {
         rootCauseLabel.setWrapText(true);
         rootCauseLabel.setMaxWidth(Double.MAX_VALUE);
 
-        textContainer.getChildren().addAll(summaryHeaderLabel, rootCauseLabel);
+        ScrollPane rootCauseScroll = new ScrollPane(rootCauseLabel);
+        rootCauseScroll.setFitToWidth(true);
+        rootCauseScroll.setPrefViewportHeight(190);
+        rootCauseScroll.setMinViewportHeight(70);
+        rootCauseScroll.setMaxHeight(240);
+        rootCauseScroll.setStyle("-fx-background: #1e1e1e; -fx-background-color: #1e1e1e;");
+        VBox.setVgrow(rootCauseScroll, Priority.ALWAYS);
+
+        textContainer.getChildren().addAll(summaryHeaderLabel, rootCauseScroll);
         messageRow.getChildren().addAll(errorBadge, textContainer);
 
         errorTabContent.getChildren().add(messageRow);

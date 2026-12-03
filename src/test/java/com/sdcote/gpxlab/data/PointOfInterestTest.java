@@ -449,6 +449,91 @@ class PointOfInterestTest {
         assertTrue(relationshipChanges.stream().allMatch(event -> event.type() == ChangeType.UPDATE));
     }
 
+    /** Verifies complete updates and that observers see all committed assignments. */
+    @Test
+    void updatesWaypointRegionAndAssignmentsTogether() {
+        Entry point = PointOfInterest.insert(waypoint(1, 2, "Old"), "Old region");
+        Entry other = PointOfInterest.insert(waypoint(3, 4, "Other"));
+        PointOfInterest.createCollection("old", null);
+        PointOfInterest.createCollection("new", null);
+        PointOfInterest.addToCollection(point.id(), "old");
+        PointOfInterest.addTag(point.id(), "old tag");
+        PointOfInterest.addTag(other.id(), "old tag");
+        List<ChangeEvent> events = new ArrayList<>();
+        List<List<String>> observed = new ArrayList<>();
+        Consumer<ChangeEvent> observer = event -> {
+            events.add(event);
+            observed.add(PointOfInterest.tagsFor(event.entry().id()));
+            observed.add(PointOfInterest.collectionsFor(event.entry().id()).stream().map(CollectionInfo::name).toList());
+        };
+        PointOfInterest.addObserver(observer);
+        try {
+            Entry updated = PointOfInterest.update(point.id(), waypoint(5, 6, "New"), "New region",
+                    List.of("new tag", "new tag"), List.of("new", "new")).orElseThrow();
+            assertEquals("New", updated.waypoint().getName().orElseThrow());
+            assertEquals(5, updated.waypoint().getLatitude().doubleValue());
+            assertEquals("New region", updated.region());
+            assertEquals(point.createdAt(), updated.createdAt());
+            assertEquals(List.of(List.of("new tag"), List.of("new")), observed);
+            assertEquals(List.of("old tag"), PointOfInterest.tagsFor(other.id()));
+            assertEquals(1, events.size());
+            assertEquals(ChangeType.UPDATE, events.getFirst().type());
+            assertEquals(updated, events.getFirst().entry());
+            assertTrue(PointOfInterest.update(point.id(), waypoint(5, 6, "New"), null, List.of(), List.of()).isPresent());
+            assertNull(PointOfInterest.find(point.id()).orElseThrow().region());
+            assertTrue(PointOfInterest.tagsFor(point.id()).isEmpty());
+            assertTrue(PointOfInterest.collectionsFor(point.id()).isEmpty());
+            assertEquals(2, events.size());
+        } finally {
+            PointOfInterest.removeObserver(observer);
+        }
+    }
+
+    /** Invalid inputs and late database failures leave all data unchanged and emit no events. */
+    @Test
+    void completeUpdateValidatesAndRollsBack() throws Exception {
+        Entry point = PointOfInterest.insert(waypoint(1, 2, "Old"), "Old region");
+        PointOfInterest.createCollection("old", null);
+        PointOfInterest.createCollection("new", null);
+        PointOfInterest.addToCollection(point.id(), "old");
+        PointOfInterest.addTag(point.id(), "old tag");
+        Entry before = PointOfInterest.find(point.id()).orElseThrow();
+        WayPoint replacement = waypoint(5, 6, "New");
+        List<ChangeEvent> events = new ArrayList<>();
+        Consumer<ChangeEvent> observer = events::add;
+        PointOfInterest.addObserver(observer);
+        try {
+            assertTrue(PointOfInterest.update(999999, replacement, null, List.of("unused"), List.of("missing")).isEmpty());
+            assertThrows(IllegalArgumentException.class, () -> PointOfInterest.update(0, replacement, null, List.of(), List.of()));
+            assertThrows(NullPointerException.class, () -> PointOfInterest.update(point.id(), null, null, List.of(), List.of()));
+            assertThrows(NullPointerException.class, () -> PointOfInterest.update(point.id(), replacement, null, null, List.of()));
+            assertThrows(NullPointerException.class, () -> PointOfInterest.update(point.id(), replacement, null, List.of(), null));
+            assertThrows(NullPointerException.class, () -> PointOfInterest.update(point.id(), replacement, null,
+                    java.util.Arrays.asList((String) null), List.of()));
+            assertThrows(IllegalArgumentException.class, () -> PointOfInterest.update(point.id(), replacement, null,
+                    List.of(" "), List.of()));
+            assertThrows(IllegalArgumentException.class, () -> PointOfInterest.update(point.id(), replacement, null,
+                    List.of(), List.of("x".repeat(513))));
+            assertThrows(IllegalArgumentException.class, () -> PointOfInterest.update(point.id(), replacement, null,
+                    List.of("new tag"), List.of("missing")));
+            try (Connection connection = DriverManager.getConnection(databaseUrl(), "sa", "");
+                 Statement statement = connection.createStatement()) {
+                statement.execute("ALTER TABLE poi_repository_collection_membership ADD CONSTRAINT reject_membership "
+                        + "CHECK (collection_id <> (SELECT collection_id FROM poi_repository_collections WHERE name = 'new'))");
+            }
+            assertThrows(RepositoryException.class, () -> PointOfInterest.update(point.id(), replacement, "New region",
+                    List.of("new tag"), List.of("new")));
+            assertEquals(before, PointOfInterest.find(point.id()).orElseThrow());
+            assertEquals(List.of("old tag"), PointOfInterest.tagsFor(point.id()));
+            assertEquals(List.of("old tag"), PointOfInterest.findTags());
+            assertEquals(List.of("old"), PointOfInterest.collectionsFor(point.id()).stream().map(CollectionInfo::name).toList());
+            assertEquals(List.of("new", "old"), PointOfInterest.findCollections().stream().map(CollectionInfo::name).toList());
+            assertTrue(events.isEmpty());
+        } finally {
+            PointOfInterest.removeObserver(observer);
+        }
+    }
+
     /** Verifies complete tag replacement, no-op behavior, and post-commit notifications. */
     @Test
     void replacesTagsAtomicallyAndNotifiesOnlyOnChange() throws Exception {

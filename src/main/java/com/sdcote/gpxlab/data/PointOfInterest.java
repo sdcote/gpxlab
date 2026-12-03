@@ -216,6 +216,60 @@ public abstract class PointOfInterest {
     }
 
     /**
+     * Replaces a waypoint, its region, and its complete tag and collection assignments atomically.
+     * Duplicate names are ignored, unused tags are retained, and collections must already exist.
+     * A successful update emits one event after commit.
+     *
+     * @param id positive database record identifier
+     * @param waypoint replacement waypoint
+     * @param region replacement region, or null to clear it
+     * @param tags desired exact tag names; empty clears assignments
+     * @param collections desired exact existing collection names; empty clears assignments
+     * @return the updated record, or empty when the POI does not exist
+     * @throws IllegalArgumentException if the ID or a name is invalid, or a collection is missing
+     * @throws NullPointerException if the waypoint, a collection of names, or a name is null
+     * @throws RepositoryException if a database operation fails
+     */
+    public static Optional<Entry> update(long id, WayPoint waypoint, String region, Collection<String> tags,
+                                         Collection<String> collections) {
+        validateId(id);
+        validateWaypoint(waypoint);
+        List<String> tagNames = validatedNames(tags, "tag");
+        List<String> collectionNames = validatedNames(collections, "collection");
+        Entry entry = executeTransaction("update POI waypoint and assignments " + id, connection -> {
+            try (PreparedStatement statement = connection.prepareStatement(UPDATE_WAYPOINT)) {
+                bindWaypoint(statement, waypoint, 1);
+                statement.setLong(9, id);
+                if (statement.executeUpdate() == 0) return null;
+            }
+            try (PreparedStatement statement = connection.prepareStatement("UPDATE " + POI_TABLE
+                    + " SET \"region\" = ? WHERE \"id\" = ?")) {
+                bindNullableString(statement, 1, region);
+                statement.setLong(2, id);
+                statement.executeUpdate();
+            }
+            List<Long> collectionIds = new ArrayList<>();
+            for (String name : collectionNames) collectionIds.add(requireCollectionId(connection, name));
+            for (String table : List.of(TAG_MEMBERSHIP_TABLE, COLLECTION_MEMBERSHIP_TABLE)) {
+                try (PreparedStatement statement = connection.prepareStatement("DELETE FROM " + table + " WHERE poi_id = ?")) {
+                    statement.setLong(1, id);
+                    statement.executeUpdate();
+                }
+            }
+            for (String name : tagNames) {
+                insertRelation(connection, TAG_MEMBERSHIP_TABLE, "tag_id", ensureTag(connection, name), id);
+            }
+            for (long collectionId : collectionIds) {
+                insertRelation(connection, COLLECTION_MEMBERSHIP_TABLE, "collection_id", collectionId, id);
+            }
+            return find(connection, id);
+        });
+        if (entry == null) return Optional.empty();
+        notifyObservers(new ChangeEvent(ChangeType.UPDATE, entry));
+        return Optional.of(entry);
+    }
+
+    /**
      * Assigns or clears the Garmin symbol name for a stored waypoint.
      *
      * @param id positive POI identifier

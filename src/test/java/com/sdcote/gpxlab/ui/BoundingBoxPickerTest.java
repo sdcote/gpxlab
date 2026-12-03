@@ -11,7 +11,6 @@ import javafx.scene.control.Label;
 import javafx.scene.control.TextField;
 import javafx.scene.web.WebView;
 import javafx.stage.Window;
-import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -28,14 +27,11 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.*;
 
 class BoundingBoxPickerTest {
-    private static boolean ownsJavaFx;
-
     @BeforeAll
     static void startJavaFx() throws Exception {
         CountDownLatch started = new CountDownLatch(1);
         try {
             Platform.startup(() -> {
-                ownsJavaFx = true;
                 Platform.setImplicitExit(false);
                 started.countDown();
             });
@@ -48,10 +44,6 @@ class BoundingBoxPickerTest {
         }
     }
 
-    @AfterAll
-    static void stopJavaFx() {
-        if (ownsJavaFx) Platform.exit();
-    }
 
     @Test
     void boundingBoxRejectsInvalidWgs84CoordinatesAndAcceptsDegenerateBoxes() {
