@@ -2,6 +2,7 @@ package com.sdcote.gpxlab.ui;
 
 import com.sdcote.gpxlab.poi.BoundingBox;
 import javafx.geometry.Insets;
+import javafx.scene.control.Button;
 import javafx.scene.control.ButtonBar;
 import javafx.scene.control.ButtonType;
 import javafx.scene.control.Dialog;
@@ -9,6 +10,7 @@ import javafx.scene.control.Label;
 import javafx.scene.control.TextArea;
 import javafx.scene.control.TextField;
 import javafx.scene.layout.GridPane;
+import javafx.scene.layout.HBox;
 import javafx.scene.layout.VBox;
 import javafx.stage.Window;
 
@@ -55,18 +57,30 @@ public final class GetPointsParametersDialog extends Dialog<GetPointsParametersD
         TextField minLon = coordinate(bounds == null ? null : bounds.west());
         TextField maxLat = coordinate(bounds == null ? null : bounds.north());
         TextField maxLon = coordinate(bounds == null ? null : bounds.east());
+        minLat.setId("min-latitude");
+        minLon.setId("min-longitude");
+        maxLat.setId("max-latitude");
+        maxLon.setId("max-longitude");
         GridPane box = new GridPane();
         box.setHgap(8);
         box.setVgap(8);
         box.addRow(0, label("Min latitude:"), minLat, label("Min longitude:"), minLon);
         box.addRow(1, label("Max latitude:"), maxLat, label("Max longitude:"), maxLon);
+        Button mapButton = new Button("Choose on map...");
+        mapButton.setId("choose-bounds-on-map");
+        mapButton.setStyle("-fx-background-color: #3c3f41; -fx-text-fill: #ffffff;");
+        Button clearBounds = new Button("Clear box");
+        clearBounds.setId("clear-bounds");
+        clearBounds.setStyle("-fx-background-color: #3c3f41; -fx-text-fill: #ffffff;");
+        HBox boundsActions = new HBox(8, mapButton, clearBounds);
         Label validation = new Label();
+        validation.setId("validation-message");
         validation.setStyle("-fx-text-fill: #ff8080;");
         validation.setWrapText(true);
         VBox content = new VBox(8, label("Region (optional):"), regionField, label("Symbol (optional):"),
                 symbolField, label("Tags (optional, one per line):"), tagsArea,
                 label("Collections (optional, one per line):"), collectionsArea,
-                label("Bounding box (optional):"), box, validation);
+                label("Bounding box (optional):"), box, boundsActions, validation);
         content.setPadding(new Insets(20));
         content.setPrefWidth(560);
         getDialogPane().setContent(content);
@@ -84,6 +98,28 @@ public final class GetPointsParametersDialog extends Dialog<GetPointsParametersD
         for (var field : List.of(regionField, symbolField, tagsArea, collectionsArea, minLat, minLon, maxLat, maxLon)) {
             field.textProperty().addListener((observable, oldValue, newValue) -> validate.run());
         }
+        mapButton.setOnAction(event -> {
+            BoundingBox initial;
+            try {
+                initial = parseBounds(minLat.getText(), minLon.getText(), maxLat.getText(), maxLon.getText());
+            } catch (IllegalArgumentException ex) {
+                initial = null;
+            }
+            Window ownerWindow = getDialogPane().getScene() == null
+                    ? null : getDialogPane().getScene().getWindow();
+            new BoundingBoxPickerDialog(ownerWindow, initial).showAndWait().ifPresent(selected -> {
+                minLat.setText(Double.toString(selected.south()));
+                minLon.setText(Double.toString(selected.west()));
+                maxLat.setText(Double.toString(selected.north()));
+                maxLon.setText(Double.toString(selected.east()));
+            });
+        });
+        clearBounds.setOnAction(event -> {
+            minLat.clear();
+            minLon.clear();
+            maxLat.clear();
+            maxLon.clear();
+        });
         validate.run();
         setResultConverter(button -> button == execute
                 ? parameters(regionField, symbolField, tagsArea, collectionsArea, minLat, minLon, maxLat, maxLon)
@@ -92,22 +128,23 @@ public final class GetPointsParametersDialog extends Dialog<GetPointsParametersD
 
     private static Parameters parameters(TextField region, TextField symbol, TextArea tags, TextArea collections,
                                          TextField minLat, TextField minLon, TextField maxLat, TextField maxLon) {
-        List<String> coordinates = List.of(minLat.getText().trim(), minLon.getText().trim(),
-                maxLat.getText().trim(), maxLon.getText().trim());
-        BoundingBox bounds = null;
-        if (coordinates.stream().anyMatch(value -> !value.isEmpty())) {
-            if (coordinates.stream().anyMatch(String::isEmpty)) {
-                throw new IllegalArgumentException("Enter all four bounding box coordinates.");
-            }
-            try {
-                bounds = new BoundingBox(Double.parseDouble(coordinates.get(0)), Double.parseDouble(coordinates.get(1)),
-                        Double.parseDouble(coordinates.get(2)), Double.parseDouble(coordinates.get(3)));
-            } catch (IllegalArgumentException ex) {
-                throw new IllegalArgumentException("Enter valid, ordered bounding box coordinates.");
-            }
-        }
+        BoundingBox bounds = parseBounds(minLat.getText(), minLon.getText(), maxLat.getText(), maxLon.getText());
         return new Parameters(region.getText(), symbol.getText(), Arrays.asList(tags.getText().split("\\R")),
                 Arrays.asList(collections.getText().split("\\R")), bounds);
+    }
+
+    static BoundingBox parseBounds(String minLat, String minLon, String maxLat, String maxLon) {
+        List<String> coordinates = List.of(minLat.trim(), minLon.trim(), maxLat.trim(), maxLon.trim());
+        if (coordinates.stream().noneMatch(value -> !value.isEmpty())) return null;
+        if (coordinates.stream().anyMatch(String::isEmpty)) {
+            throw new IllegalArgumentException("Enter all four bounding box coordinates, or leave all four blank.");
+        }
+        try {
+            return new BoundingBox(Double.parseDouble(coordinates.get(0)), Double.parseDouble(coordinates.get(1)),
+                    Double.parseDouble(coordinates.get(2)), Double.parseDouble(coordinates.get(3)));
+        } catch (IllegalArgumentException ex) {
+            throw new IllegalArgumentException("Enter valid, ordered bounding box coordinates.");
+        }
     }
 
     private static Label label(String text) {

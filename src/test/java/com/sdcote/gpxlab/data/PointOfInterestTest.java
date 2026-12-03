@@ -526,6 +526,111 @@ class PointOfInterestTest {
         }
     }
 
+    /** Batch changes preserve individual tags and publish only committed changes. */
+    @Test
+    void changesTagsAcrossPointsWithoutReplacingIndividualTags() throws Exception {
+        Entry first = PointOfInterest.insert(waypoint(1, 2, "First"));
+        Entry second = PointOfInterest.insert(waypoint(2, 3, "Second"));
+        Entry untouched = PointOfInterest.insert(waypoint(3, 4, "Untouched"));
+        PointOfInterest.addTag(first.id(), "individual");
+        PointOfInterest.addTag(first.id(), "remove");
+        PointOfInterest.addTag(second.id(), "add");
+        PointOfInterest.addTag(untouched.id(), "remove");
+        Instant secondBefore = PointOfInterest.find(second.id()).orElseThrow().modifiedAt();
+        Instant firstBefore = PointOfInterest.find(first.id()).orElseThrow().modifiedAt();
+        List<ChangeEvent> events = new ArrayList<>();
+        Consumer<ChangeEvent> observer = event -> {
+            assertEquals(List.of("add", "individual"), PointOfInterest.tagsFor(first.id()));
+            assertEquals(List.of("add"), PointOfInterest.tagsFor(second.id()));
+            events.add(event);
+        };
+        PointOfInterest.addObserver(observer);
+        try {
+            Thread.sleep(10);
+            PointOfInterest.changeTags(List.of(second.id(), first.id(), first.id()),
+                    List.of("add", "add"), List.of("remove", "missing"));
+            assertEquals(List.of("remove"), PointOfInterest.tagsFor(untouched.id()));
+            assertEquals(List.of("add", "individual", "remove"), PointOfInterest.findTags());
+            assertEquals(1, events.size());
+            assertEquals(ChangeType.UPDATE, events.getFirst().type());
+            assertEquals(first.id(), events.getFirst().entry().id());
+            assertTrue(events.getFirst().entry().modifiedAt().isAfter(firstBefore));
+            assertEquals(secondBefore, PointOfInterest.find(second.id()).orElseThrow().modifiedAt());
+            PointOfInterest.changeTags(List.of(first.id(), second.id()), List.of("add"), List.of("remove"));
+            assertEquals(1, events.size());
+            PointOfInterest.changeTags(List.of(), List.of("never-created"), List.of());
+            assertFalse(PointOfInterest.findTags().contains("never-created"));
+        } finally {
+            PointOfInterest.removeObserver(observer);
+        }
+    }
+
+    /** Every changed POI is notified after all batch memberships have committed. */
+    @Test
+    void batchTagChangesNotifyEachChangedPointAfterCommit() {
+        Entry first = PointOfInterest.insert(waypoint(1, 2, "First"));
+        Entry second = PointOfInterest.insert(waypoint(2, 3, "Second"));
+        List<ChangeEvent> events = new ArrayList<>();
+        List<List<String>> observedSecondTags = new ArrayList<>();
+        Consumer<ChangeEvent> observer = event -> {
+            events.add(event);
+            observedSecondTags.add(PointOfInterest.tagsFor(second.id()));
+        };
+        PointOfInterest.addObserver(observer);
+        try {
+            PointOfInterest.changeTags(List.of(second.id(), first.id()), List.of("shared"), List.of());
+            assertEquals(List.of(first.id(), second.id()), events.stream().map(event -> event.entry().id()).toList());
+            assertTrue(events.stream().allMatch(event -> event.type() == ChangeType.UPDATE));
+            assertEquals(List.of(List.of("shared"), List.of("shared")), observedSecondTags);
+            assertEquals(List.of("shared"), PointOfInterest.tagsFor(first.id()));
+        } finally {
+            PointOfInterest.removeObserver(observer);
+        }
+    }
+
+    /** Invalid input and a failure on the second POI must not leave partial changes. */
+    @Test
+    void batchTagChangesValidateAndRollBack() throws Exception {
+        Entry first = PointOfInterest.insert(waypoint(1, 2, "First"));
+        Entry second = PointOfInterest.insert(waypoint(2, 3, "Second"));
+        PointOfInterest.addTag(first.id(), "old");
+        Instant before = PointOfInterest.find(first.id()).orElseThrow().modifiedAt();
+        List<ChangeEvent> events = new ArrayList<>();
+        Consumer<ChangeEvent> observer = events::add;
+        PointOfInterest.addObserver(observer);
+        try {
+            assertThrows(NullPointerException.class, () -> PointOfInterest.changeTags(null, List.of(), List.of()));
+            assertThrows(NullPointerException.class, () -> PointOfInterest.changeTags(
+                    java.util.Arrays.asList(first.id(), null), List.of(), List.of()));
+            assertThrows(IllegalArgumentException.class, () -> PointOfInterest.changeTags(List.of(0L), List.of(), List.of()));
+            assertThrows(IllegalArgumentException.class, () -> PointOfInterest.changeTags(
+                    List.of(first.id(), 999999L), List.of("new"), List.of("old")));
+            assertThrows(NullPointerException.class, () -> PointOfInterest.changeTags(List.of(first.id()), null, List.of()));
+            assertThrows(NullPointerException.class, () -> PointOfInterest.changeTags(
+                    List.of(first.id()), List.of(), java.util.Arrays.asList((String) null)));
+            assertThrows(IllegalArgumentException.class, () -> PointOfInterest.changeTags(
+                    List.of(first.id()), List.of(" "), List.of()));
+            assertThrows(IllegalArgumentException.class, () -> PointOfInterest.changeTags(
+                    List.of(first.id()), List.of("x".repeat(513)), List.of()));
+            assertThrows(IllegalArgumentException.class, () -> PointOfInterest.changeTags(
+                    List.of(first.id()), List.of("same"), List.of("same")));
+            try (Connection connection = DriverManager.getConnection(databaseUrl(), "sa", "");
+                 Statement statement = connection.createStatement()) {
+                statement.execute("ALTER TABLE poi_repository_tag_membership ADD CONSTRAINT reject_second "
+                        + "CHECK (poi_id <> " + second.id() + ")");
+            }
+            assertThrows(RepositoryException.class, () -> PointOfInterest.changeTags(
+                    List.of(first.id(), second.id()), List.of("new"), List.of("old")));
+            assertEquals(List.of("old"), PointOfInterest.tagsFor(first.id()));
+            assertEquals(List.of(), PointOfInterest.tagsFor(second.id()));
+            assertEquals(List.of("old"), PointOfInterest.findTags());
+            assertEquals(before, PointOfInterest.find(first.id()).orElseThrow().modifiedAt());
+            assertTrue(events.isEmpty());
+        } finally {
+            PointOfInterest.removeObserver(observer);
+        }
+    }
+
     /** Verifies upgrading the previous waypoint schema fills metadata and preserves supported fields. */
     @Test
     void addsMetadataTimestampsToExistingWaypointRows() throws Exception {

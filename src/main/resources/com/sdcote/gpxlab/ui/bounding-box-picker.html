@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="leaflet/leaflet.css">
+  <link rel="stylesheet" href="leaflet-draw/leaflet.draw.css">
+  <style>
+    html, body, #map { width: 100%; height: 100%; margin: 0; padding: 0; box-sizing: border-box; }
+    html, body { overflow: hidden; }
+    #error { padding: 1em; color: #333; font: 14px sans-serif; }
+  </style>
+  <script>window.L_DISABLE_3D = true;</script>
+  <script src="leaflet/leaflet.js"></script>
+  <script src="leaflet-draw/leaflet.draw.js"></script>
+</head>
+<body>
+<div id="map"></div>
+<script>
+  var map, boxLayers, activeBox;
+  try {
+    map = L.map('map', {fadeAnimation: false, zoomAnimation: false, markerZoomAnimation: false})
+      .setView([0, 0], 2);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      minZoom: 0, maxZoom: 19, detectRetina: true,
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+    }).addTo(map);
+    boxLayers = L.featureGroup().addTo(map);
+    map.addControl(new L.Control.Draw({
+      draw: {
+        rectangle: {shapeOptions: {color: '#5aa9e6', weight: 2}},
+        polyline: false, polygon: false, circle: false, circlemarker: false, marker: false
+      },
+      edit: {featureGroup: boxLayers, edit: true, remove: true}
+    }));
+    map.on(L.Draw.Event.CREATED, function (event) {
+      clearBoxLayer();
+      activeBox = event.layer;
+      boxLayers.addLayer(activeBox);
+      notifyBounds(activeBox);
+    });
+    map.on(L.Draw.Event.EDITED, function (event) {
+      event.layers.eachLayer(function (layer) {
+        if (layer === activeBox) notifyBounds(activeBox);
+      });
+    });
+    map.on(L.Draw.Event.DELETED, function (event) {
+      event.layers.eachLayer(function (layer) {
+        if (layer === activeBox) activeBox = null;
+      });
+      if (!activeBox) notifyCleared();
+    });
+  } catch (error) {
+    document.getElementById('map').innerHTML = '<div id="error">Map unavailable. Check your internet connection.</div>';
+    map = null;
+  }
+
+  function mapAvailable() { return !!map && !!boxLayers; }
+
+  function clearBoxLayer() {
+    if (activeBox && boxLayers) boxLayers.removeLayer(activeBox);
+    activeBox = null;
+  }
+
+  function notifyBounds(layer) {
+    var bounds = layer.getBounds();
+    var south = bounds.getSouth(), west = bounds.getWest();
+    var north = bounds.getNorth(), east = bounds.getEast();
+    if (window.boundingBoxBridge && isValidBounds(south, west, north, east)) {
+      window.boundingBoxBridge.onBoxChanged(south, west, north, east);
+    }
+  }
+
+  function isValidBounds(south, west, north, east) {
+    return Number.isFinite(south) && Number.isFinite(west) && Number.isFinite(north) && Number.isFinite(east)
+      && south >= -90 && north <= 90 && west >= -180 && east <= 180 && south <= north && west <= east;
+  }
+
+  function notifyCleared() {
+    if (window.boundingBoxBridge) window.boundingBoxBridge.onBoxCleared();
+  }
+
+  function setBoundingBox(bounds, fit) {
+    if (!mapAvailable()) return false;
+    clearBoxLayer();
+    if (!bounds) return true;
+    if (!isValidBounds(bounds.south, bounds.west, bounds.north, bounds.east)) return false;
+    activeBox = L.rectangle([[bounds.south, bounds.west], [bounds.north, bounds.east]], {
+      color: '#5aa9e6', weight: 2
+    });
+    boxLayers.addLayer(activeBox);
+    if (fit) {
+      var mapBounds = activeBox.getBounds();
+      var center = mapBounds.getCenter();
+      if (bounds.south === bounds.north && bounds.west === bounds.east) {
+        map.setView(center, 13, {animate: false});
+      } else {
+        map.fitBounds(mapBounds, {padding: [24, 24], maxZoom: 17, animate: false});
+      }
+    }
+    return true;
+  }
+
+  function setInitialView(latitude, longitude, zoom) {
+    if (!map) return false;
+    var mercatorLimit = 85.0511287798066;
+    map.setView([Math.max(-mercatorLimit, Math.min(mercatorLimit, latitude)), longitude], zoom, {animate: false});
+    return true;
+  }
+
+  function resizeMap() {
+    if (!map) return;
+    requestAnimationFrame(function () {
+      map.invalidateSize({animate: false, debounceMoveend: true});
+      requestAnimationFrame(function () { map.invalidateSize({animate: false, debounceMoveend: true}); });
+    });
+  }
+</script>
+</body>
+</html>

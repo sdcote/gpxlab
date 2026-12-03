@@ -101,10 +101,16 @@ public final class GetPointsResultsDialog extends Dialog<Void> {
                     showError("Could not view point on map", exception);
                 }
             });
+            row.setOnMouseClicked(event -> {
+                if (!row.isEmpty() && event.getButton() == javafx.scene.input.MouseButton.PRIMARY
+                        && event.getClickCount() == 2) map.fire();
+            });
             MenuItem tags = new MenuItem("Tags");
             tags.setOnAction(event -> {
                 try {
-                    new TagManagementDialog(getDialogPane().getScene().getWindow(), row.getItem()).showAndWait();
+                    List<Entry> selected = table.getSelectionModel().getSelectedItems();
+                    List<Entry> points = selected.contains(row.getItem()) ? List.copyOf(selected) : List.of(row.getItem());
+                    new TagManagementDialog(getDialogPane().getScene().getWindow(), points).showAndWait();
                 } catch (Exception exception) {
                     showError("Could not manage point tags", exception);
                 }

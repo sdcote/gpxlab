@@ -219,3 +219,11 @@ Investigate and fix the persistent partial/clipped tile rendering and blank/gray
 
 ---
 
+Update the Tag Window to support multiple POIs at one time. This allows the user to change the tags for a batch of POI records at one time. 
+
+If multiple POI records are selected, the Tag window will not show the details of a single POI, but show the count of POI records being acted upon.
+
+The operation of the tag window is the same for multiple POI records as for a single one. 
+
+---
+

@@ -56,6 +56,28 @@ The popup adds the `javafx-web` dependency and loads Leaflet 1.9.4 from unpkg an
 
 To verify map layout, open a POI using **View** and check that tiles fill the window on all sides. Resize it larger and smaller, including on a HiDPI display, and check for blank areas or tile seams while zooming and panning. Open another POI in the same window and, when available, repeat with a GPX or GeoJSON overlay: the marker and overlay should both remain visible. Close and reopen the window and repeat the initial-size check.
 
+### Bounding box picker
+`com.sdcote.gpxlab.ui.BoundingBoxPicker` is an embeddable JavaFX control that exposes the selected `com.sdcote.gpxlab.poi.BoundingBox` (`south`, `west`, `north`, `east`) as an observable property. Add the picker to a layout and observe its property on the JavaFX application thread:
+
+```java
+import com.sdcote.gpxlab.poi.BoundingBox;
+import com.sdcote.gpxlab.ui.BoundingBoxPicker;
+
+BoundingBoxPicker picker = new BoundingBoxPicker(new BoundingBox(39.2, -81.4, 40.1, -80.3));
+picker.boundingBoxProperty().addListener((observable, previous, selected) -> {
+    if (selected != null) {
+        useBounds(selected.south(), selected.west(), selected.north(), selected.east());
+    }
+});
+mapContainer.setCenter(picker);
+```
+
+An empty picker can start at a chosen center and zoom with `new BoundingBoxPicker(latitude, longitude, zoom)`. The map toolbar supports drawing, editing, and deleting its single rectangle; **Clear box** resets the selection. `setBoundingBox` and `clear` marshal calls to the FX thread, while reading or accessing `boundingBoxProperty()` is FX-thread-only. Call `dispose()` when permanently removing an embedded picker to detach listeners and release the WebView bridge.
+
+For a modal flow, use `new BoundingBoxPickerDialog(owner, initialBounds).showAndWait()`; an accepted rectangle is returned in the optional result, while canceling or closing returns empty. The **Get Points** dialog also provides **Choose on map...** and **Clear box** beside its coordinate fields.
+
+The picker bundles Leaflet 1.9.4 under `src/main/resources/com/sdcote/gpxlab/ui/leaflet/` and Leaflet.draw 1.0.4 under `src/main/resources/com/sdcote/gpxlab/ui/leaflet-draw/`; their BSD-2-Clause and MIT notices are under `src/main/resources/com/sdcote/gpxlab/ui/map-licenses/`. Only OpenStreetMap tiles are fetched from the network, with attribution and an application-specific user agent; no map API key is needed. Use the tiles interactively, do not bulk-download or prefetch them, and follow the [OpenStreetMap tile usage policy](https://operations.osmfoundation.org/policies/tiles/). The standard OSM tile service is best-effort and requires an internet connection.
+
 ## Build & Run
 Build with Java 25 and `mvn clean package`, then run `java -Dvault.password=YOUR_PASSWORD -jar target/gpxlab-0.1.jar`. The executable JAR includes runtime dependencies and JavaFX native libraries for the platform on which it was built; build separately for other platforms.
 

@@ -539,6 +539,72 @@ public abstract class PointOfInterest {
     }
 
     /**
+     * Applies explicit tag assignments and removals to all selected POIs in one transaction.
+     * Unspecified memberships and unused tag records are preserved. Duplicate IDs and names are
+     * ignored; overlapping assignments and removals are rejected. Each changed POI receives one
+     * update event after commit, and unchanged POIs receive none.
+     *
+     * @param ids positive identifiers of existing POIs
+     * @param assignedTags exact tag names to add
+     * @param unassignedTags exact tag names to remove
+     * @throws NullPointerException if a collection or any element is null
+     * @throws IllegalArgumentException if an ID or name is invalid, a POI is missing, or names overlap
+     * @throws RepositoryException if a database operation fails
+     */
+    public static void changeTags(Collection<Long> ids, Collection<String> assignedTags,
+                                  Collection<String> unassignedTags) {
+        Objects.requireNonNull(ids, "ids");
+        Set<Long> uniqueIds = new LinkedHashSet<>();
+        for (Long id : ids) {
+            Objects.requireNonNull(id, "id");
+            validateId(id);
+            uniqueIds.add(id);
+        }
+        List<String> assigned = validatedNames(assignedTags, "tag");
+        List<String> unassigned = validatedNames(unassignedTags, "tag");
+        if (assigned.stream().anyMatch(unassigned::contains)) {
+            throw new IllegalArgumentException("A tag cannot be both assigned and unassigned");
+        }
+        List<Long> orderedIds = uniqueIds.stream().sorted().toList();
+        List<Entry> changed = executeTransaction("change POI tags", connection -> {
+            try (PreparedStatement lock = connection.prepareStatement(
+                    "SELECT \"id\" FROM " + POI_TABLE + " WHERE \"id\" = ? FOR UPDATE")) {
+                for (long id : orderedIds) {
+                    lock.setLong(1, id);
+                    try (ResultSet result = lock.executeQuery()) {
+                        if (!result.next()) throw new IllegalArgumentException("Unknown POI ID: " + id);
+                    }
+                }
+            }
+            List<Entry> updates = new ArrayList<>();
+            try (PreparedStatement delete = connection.prepareStatement("DELETE FROM " + TAG_MEMBERSHIP_TABLE
+                    + " WHERE poi_id = ? AND tag_id = (SELECT tag_id FROM " + TAG_TABLE + " WHERE name = ?)")) {
+                for (long id : orderedIds) {
+                    boolean modified = false;
+                    for (String name : unassigned) {
+                        delete.setLong(1, id);
+                        delete.setString(2, name);
+                        modified |= delete.executeUpdate() > 0;
+                    }
+                    for (String name : assigned) {
+                        long tagId = ensureTag(connection, name);
+                        if (!relationExists(connection, TAG_MEMBERSHIP_TABLE, "tag_id", tagId, id)) {
+                            insertRelation(connection, TAG_MEMBERSHIP_TABLE, "tag_id", tagId, id);
+                            modified = true;
+                        }
+                    }
+                    if (modified) {
+                        updateModifiedAt(connection, id);
+                        updates.add(find(connection, id));
+                    }
+                }
+            }
+            return updates;
+        });
+        for (Entry entry : changed) notifyObservers(new ChangeEvent(ChangeType.UPDATE, entry));
+    }
+
+    /**
      * Removes a tag from a POI.
      *
      * @param id positive POI identifier
