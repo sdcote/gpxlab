@@ -449,6 +449,465 @@ class PointOfInterestTest {
         assertTrue(relationshipChanges.stream().allMatch(event -> event.type() == ChangeType.UPDATE));
     }
 
+    /** Verifies standalone tag creation, case-insensitive uniqueness, and wildcard rejection on assignment. */
+    @Test
+    void managesStandaloneTagCatalogAndRejectsWildcards() throws Exception {
+        Entry point = PointOfInterest.insert(waypoint(1, 2, "Tag catalog point"));
+
+        assertTrue(PointOfInterest.createTag("BoatRamp"));
+        assertFalse(PointOfInterest.createTag("boatramp"));
+        assertEquals(List.of("BoatRamp"), PointOfInterest.findTags());
+        assertTrue(PointOfInterest.tagsFor(point.id()).isEmpty());
+        try (Connection connection = DriverManager.getConnection(databaseUrl(), "sa", "");
+             Statement statement = connection.createStatement()) {
+            statement.execute("INSERT INTO poi_repository_tags (name) VALUES ('boatramp')");
+        }
+        assertFalse(PointOfInterest.createTag("BOATRAMP"));
+        assertEquals(Set.of("BoatRamp", "boatramp"), Set.copyOf(PointOfInterest.findTags()));
+        assertThrows(IllegalArgumentException.class, () -> PointOfInterest.createTag("illegal*tag"));
+        assertThrows(IllegalArgumentException.class, () -> PointOfInterest.createTag("illegal?tag"));
+        assertThrows(IllegalArgumentException.class, () -> PointOfInterest.addTag(point.id(), "illegal*tag"));
+        assertThrows(IllegalArgumentException.class,
+                () -> PointOfInterest.replaceTags(point.id(), List.of("illegal?tag")));
+        assertThrows(IllegalArgumentException.class,
+                () -> PointOfInterest.changeTags(List.of(point.id()), List.of("illegal*tag"), List.of()));
+        assertEquals(Set.of("BoatRamp", "boatramp"), Set.copyOf(PointOfInterest.findTags()));
+        assertTrue(PointOfInterest.tagsFor(point.id()).isEmpty());
+
+        assertEquals(1, PointOfInterest.deleteTags(List.of("BoatRamp", "missing")));
+        assertEquals(List.of("boatramp"), PointOfInterest.findTags());
+        assertEquals(1, PointOfInterest.deleteTags(List.of("boatramp")));
+        assertTrue(PointOfInterest.findTags().isEmpty());
+        assertEquals(0, PointOfInterest.deleteTags(List.of("BoatRamp")));
+    }
+
+    /** Verifies renaming merges case-insensitive catalog variants and consolidates POI memberships. */
+    @Test
+    void renamesTagByMergingCaseInsensitiveMatchesAndNotifiesAffectedPoints() throws Exception {
+        Entry sourceOnly = PointOfInterest.insert(waypoint(1, 2, "Source only"));
+        Entry overlap = PointOfInterest.insert(waypoint(3, 4, "Both tags"));
+        Entry destinationOnly = PointOfInterest.insert(waypoint(5, 6, "Destination only"));
+        PointOfInterest.createTag("Bkpng");
+        PointOfInterest.createTag("backpacking");
+        PointOfInterest.addTag(sourceOnly.id(), "Bkpng");
+        PointOfInterest.addTag(overlap.id(), "Bkpng");
+        PointOfInterest.addTag(overlap.id(), "backpacking");
+        PointOfInterest.addTag(destinationOnly.id(), "backpacking");
+        long legacyDuplicateId;
+        try (Connection connection = DriverManager.getConnection(databaseUrl(), "sa", "");
+             var statement = connection.prepareStatement(
+                     "INSERT INTO poi_repository_tags (name) VALUES (?)", Statement.RETURN_GENERATED_KEYS)) {
+            statement.setString(1, "BACKPACKING");
+            statement.executeUpdate();
+            try (var result = statement.getGeneratedKeys()) {
+                assertTrue(result.next());
+                legacyDuplicateId = result.getLong(1);
+            }
+            try (var membership = connection.prepareStatement(
+                    "INSERT INTO poi_repository_tag_membership (poi_id, tag_id) VALUES (?, ?)")) {
+                membership.setLong(1, destinationOnly.id());
+                membership.setLong(2, legacyDuplicateId);
+                membership.executeUpdate();
+            }
+        }
+
+        List<ChangeEvent> events = new ArrayList<>();
+        List<List<String>> observedTags = new ArrayList<>();
+        Consumer<ChangeEvent> observer = event -> {
+            events.add(event);
+            observedTags.add(PointOfInterest.tagsFor(event.entry().id()));
+        };
+        PointOfInterest.addObserver(observer);
+        try {
+            Instant sourceBefore = PointOfInterest.find(sourceOnly.id()).orElseThrow().modifiedAt();
+            Instant overlapBefore = PointOfInterest.find(overlap.id()).orElseThrow().modifiedAt();
+            Instant destinationBefore = PointOfInterest.find(destinationOnly.id()).orElseThrow().modifiedAt();
+            Thread.sleep(10);
+
+            assertTrue(PointOfInterest.renameTag("Bkpng", "Backpacking"));
+
+            assertEquals(List.of("backpacking"), PointOfInterest.findTags());
+            assertEquals(List.of("backpacking"), PointOfInterest.tagsFor(sourceOnly.id()));
+            assertEquals(List.of("backpacking"), PointOfInterest.tagsFor(overlap.id()));
+            assertEquals(List.of("backpacking"), PointOfInterest.tagsFor(destinationOnly.id()));
+            assertEquals(List.of(sourceOnly.id(), overlap.id(), destinationOnly.id()),
+                    events.stream().map(event -> event.entry().id()).toList());
+            assertEquals(List.of(List.of("backpacking"), List.of("backpacking"), List.of("backpacking")), observedTags);
+            assertTrue(PointOfInterest.find(sourceOnly.id()).orElseThrow().modifiedAt().isAfter(sourceBefore));
+            assertTrue(PointOfInterest.find(overlap.id()).orElseThrow().modifiedAt().isAfter(overlapBefore));
+            assertTrue(PointOfInterest.find(destinationOnly.id()).orElseThrow().modifiedAt().isAfter(destinationBefore));
+        } finally {
+            PointOfInterest.removeObserver(observer);
+        }
+    }
+
+    /** Verifies case-only renames update the canonical spelling and invalid or missing names do not mutate data. */
+    @Test
+    void renamesTagCaseOnlyAndRejectsInvalidOrMissingNames() {
+        Entry point = PointOfInterest.insert(waypoint(1, 2, "Case-only rename"));
+        PointOfInterest.addTag(point.id(), "hiking");
+
+        assertTrue(PointOfInterest.renameTag("hiking", "Hiking"));
+        assertEquals(List.of("Hiking"), PointOfInterest.findTags());
+        assertEquals(List.of("Hiking"), PointOfInterest.tagsFor(point.id()));
+        assertTrue(PointOfInterest.renameTag("Hiking", "trail hiking"));
+        assertEquals(List.of("trail hiking"), PointOfInterest.findTags());
+        assertEquals(List.of("trail hiking"), PointOfInterest.tagsFor(point.id()));
+        assertFalse(PointOfInterest.renameTag("missing", "new"));
+        assertThrows(NullPointerException.class, () -> PointOfInterest.renameTag(null, "new"));
+        assertThrows(NullPointerException.class, () -> PointOfInterest.renameTag("trail hiking", null));
+        assertThrows(IllegalArgumentException.class, () -> PointOfInterest.renameTag("trail hiking", " "));
+        assertThrows(IllegalArgumentException.class, () -> PointOfInterest.renameTag("trail hiking", "illegal*tag"));
+        assertThrows(IllegalArgumentException.class, () -> PointOfInterest.renameTag("trail hiking", "x".repeat(513)));
+        assertEquals(List.of("trail hiking"), PointOfInterest.findTags());
+    }
+
+    /** Verifies renaming to the current spelling retains that row while removing legacy case variants. */
+    @Test
+    void sameNameRenameConsolidatesCaseVariantCatalogEntry() throws Exception {
+        PointOfInterest.createTag("Tag");
+        try (Connection connection = DriverManager.getConnection(databaseUrl(), "sa", "");
+             Statement statement = connection.createStatement()) {
+            statement.execute("INSERT INTO poi_repository_tags (name) VALUES ('TAG')");
+        }
+
+        assertTrue(PointOfInterest.renameTag("Tag", "Tag"));
+
+        assertEquals(List.of("Tag"), PointOfInterest.findTags());
+    }
+
+    /** Verifies a failed tag merge rolls back membership writes and does not notify observers. */
+    @Test
+    void tagRenameRollsBackOnMembershipFailure() throws Exception {
+        Entry point = PointOfInterest.insert(waypoint(1, 2, "Rollback rename"));
+        PointOfInterest.addTag(point.id(), "old");
+        PointOfInterest.createTag("existing");
+        long destinationTagId;
+        try (Connection connection = DriverManager.getConnection(databaseUrl(), "sa", "");
+             var statement = connection.prepareStatement(
+                     "SELECT tag_id FROM poi_repository_tags WHERE name = ?")) {
+            statement.setString(1, "existing");
+            try (var result = statement.executeQuery()) {
+                assertTrue(result.next());
+                destinationTagId = result.getLong(1);
+            }
+        }
+        try (Connection connection = DriverManager.getConnection(databaseUrl(), "sa", "");
+             Statement statement = connection.createStatement()) {
+            statement.execute("ALTER TABLE poi_repository_tag_membership ADD CONSTRAINT reject_rename_target "
+                    + "CHECK (tag_id <> " + destinationTagId + ")");
+        }
+        List<ChangeEvent> events = new ArrayList<>();
+        Consumer<ChangeEvent> observer = events::add;
+        PointOfInterest.addObserver(observer);
+        try {
+            assertThrows(RepositoryException.class, () -> PointOfInterest.renameTag("old", "existing"));
+            assertEquals(List.of("existing", "old"), PointOfInterest.findTags());
+            assertEquals(List.of("old"), PointOfInterest.tagsFor(point.id()));
+            assertTrue(events.isEmpty());
+        } finally {
+            PointOfInterest.removeObserver(observer);
+        }
+    }
+
+    /**
+     * Verifies category catalog uniqueness, wildcard rejection, and case-insensitive assignment canonicalization.
+     *
+     * @throws Exception if a legacy wildcard category cannot be prepared
+     */
+    @Test
+    void managesCategoryCatalogAndCanonicalAssignments() throws Exception {
+        Entry added = PointOfInterest.insert(waypoint(1, 2, "Category add"));
+        Entry updated = PointOfInterest.insert(waypoint(3, 4, "Category update"));
+
+        assertTrue(PointOfInterest.createCategory("BoatRamp"));
+        assertFalse(PointOfInterest.createCategory("boatramp"));
+        assertThrows(RepositoryException.class, () -> PointOfInterest.createCollection("BOATRAMP", null));
+        assertThrows(IllegalArgumentException.class, () -> PointOfInterest.createCategory("illegal*category"));
+        assertThrows(IllegalArgumentException.class, () -> PointOfInterest.createCollection("illegal?category", null));
+        assertThrows(IllegalArgumentException.class, () -> PointOfInterest.addToCollection(added.id(), "bad*name"));
+        assertThrows(IllegalArgumentException.class, () -> PointOfInterest.update(updated.id(),
+                waypoint(3, 4, "Category update"), null, List.of(), List.of("bad?name")));
+
+        PointOfInterest.addToCollection(added.id(), "boatramp");
+        PointOfInterest.update(updated.id(), waypoint(3, 4, "Category update"), null, List.of(),
+                List.of("BOATRAMP", "boatramp"));
+        try (Connection connection = DriverManager.getConnection(databaseUrl(), "sa", "");
+             Statement statement = connection.createStatement()) {
+            statement.execute("INSERT INTO poi_repository_collections (name) VALUES ('legacy*category')");
+        }
+        assertEquals(1, PointOfInterest.deleteCategories(List.of("legacy*category")));
+
+        assertEquals(List.of("BoatRamp"), PointOfInterest.findCategories().stream()
+                .map(CollectionInfo::name).toList());
+        assertEquals(List.of("BoatRamp"), PointOfInterest.collectionsFor(added.id()).stream()
+                .map(CollectionInfo::name).toList());
+        assertEquals(List.of("BoatRamp"), PointOfInterest.collectionsFor(updated.id()).stream()
+                .map(CollectionInfo::name).toList());
+    }
+
+    /** Verifies ordinary category renames and case-insensitive merges preserve names, descriptions and memberships. */
+    @Test
+    void renamesAndMergesCategoriesAndNotifiesAffectedPoints() throws Exception {
+        Entry sourceOnly = PointOfInterest.insert(waypoint(1, 2, "Category source"));
+        Entry overlap = PointOfInterest.insert(waypoint(3, 4, "Category overlap"));
+        Entry destinationOnly = PointOfInterest.insert(waypoint(5, 6, "Category destination"));
+        PointOfInterest.createCollection("Bkpng", "Source description");
+        PointOfInterest.createCollection("backpacking", "Destination description");
+        PointOfInterest.addToCollection(sourceOnly.id(), "Bkpng");
+        PointOfInterest.addToCollection(overlap.id(), "Bkpng");
+        PointOfInterest.addToCollection(overlap.id(), "backpacking");
+        PointOfInterest.addToCollection(destinationOnly.id(), "backpacking");
+        try (Connection connection = DriverManager.getConnection(databaseUrl(), "sa", "");
+             Statement statement = connection.createStatement()) {
+            statement.execute("INSERT INTO poi_repository_collections (name, description) "
+                    + "VALUES ('BACKPACKING', 'Legacy description')");
+            statement.execute("INSERT INTO poi_repository_collection_membership (poi_id, collection_id) "
+                    + "SELECT " + destinationOnly.id() + ", collection_id "
+                    + "FROM poi_repository_collections WHERE name = 'BACKPACKING'");
+        }
+
+        List<ChangeEvent> events = new ArrayList<>();
+        List<List<String>> observedCategories = new ArrayList<>();
+        Consumer<ChangeEvent> observer = event -> {
+            events.add(event);
+            observedCategories.add(PointOfInterest.collectionsFor(event.entry().id()).stream()
+                    .map(CollectionInfo::name).toList());
+        };
+        PointOfInterest.addObserver(observer);
+        try {
+            Instant sourceBefore = PointOfInterest.find(sourceOnly.id()).orElseThrow().modifiedAt();
+            Instant overlapBefore = PointOfInterest.find(overlap.id()).orElseThrow().modifiedAt();
+            Instant destinationBefore = PointOfInterest.find(destinationOnly.id()).orElseThrow().modifiedAt();
+            Thread.sleep(10);
+
+            assertTrue(PointOfInterest.renameCategory("Bkpng", "Backpacking"));
+
+            assertEquals(List.of("backpacking"), PointOfInterest.findCategories().stream()
+                    .map(CollectionInfo::name).toList());
+            assertEquals("Destination description", PointOfInterest.findCategories().getFirst().description());
+            assertEquals(List.of("backpacking"), PointOfInterest.collectionsFor(sourceOnly.id()).stream()
+                    .map(CollectionInfo::name).toList());
+            assertEquals(List.of("backpacking"), PointOfInterest.collectionsFor(overlap.id()).stream()
+                    .map(CollectionInfo::name).toList());
+            assertEquals(List.of("backpacking"), PointOfInterest.collectionsFor(destinationOnly.id()).stream()
+                    .map(CollectionInfo::name).toList());
+            assertEquals(List.of(sourceOnly.id(), overlap.id(), destinationOnly.id()),
+                    events.stream().map(event -> event.entry().id()).toList());
+            assertEquals(List.of(List.of("backpacking"), List.of("backpacking"), List.of("backpacking")),
+                    observedCategories);
+            assertTrue(PointOfInterest.find(sourceOnly.id()).orElseThrow().modifiedAt().isAfter(sourceBefore));
+            assertTrue(PointOfInterest.find(overlap.id()).orElseThrow().modifiedAt().isAfter(overlapBefore));
+            assertTrue(PointOfInterest.find(destinationOnly.id()).orElseThrow().modifiedAt().isAfter(destinationBefore));
+        } finally {
+            PointOfInterest.removeObserver(observer);
+        }
+
+        PointOfInterest.createCollection("trail", "Source trail description");
+        try (Connection connection = DriverManager.getConnection(databaseUrl(), "sa", "");
+             Statement statement = connection.createStatement()) {
+            statement.execute("INSERT INTO poi_repository_collections (name, description) "
+                    + "VALUES ('TRAIL', 'Destination trail description')");
+        }
+        assertTrue(PointOfInterest.renameCategory("trail", "tRaIl"));
+        PointOfInterest.CollectionInfo trail = PointOfInterest.findCategories().stream()
+                .filter(category -> category.name().equals("TRAIL")).findFirst().orElseThrow();
+        assertEquals("Destination trail description", trail.description());
+
+        PointOfInterest.createCollection("day hiking", "Keep source description");
+        assertTrue(PointOfInterest.renameCategory("day hiking", "Day Hiking"));
+        assertEquals("Keep source description", PointOfInterest.findCategories().stream()
+                .filter(category -> category.name().equals("Day Hiking")).findFirst().orElseThrow().description());
+        assertFalse(PointOfInterest.renameCategory("missing", "new category"));
+        assertThrows(NullPointerException.class, () -> PointOfInterest.renameCategory(null, "new category"));
+        assertThrows(NullPointerException.class, () -> PointOfInterest.renameCategory("Day Hiking", null));
+        assertThrows(IllegalArgumentException.class, () -> PointOfInterest.renameCategory("Day Hiking", " "));
+        assertThrows(IllegalArgumentException.class,
+                () -> PointOfInterest.renameCategory("Day Hiking", "illegal*category"));
+        assertThrows(IllegalArgumentException.class,
+                () -> PointOfInterest.renameCategory("Day Hiking", "x".repeat(513)));
+    }
+
+    /** Verifies a failed category merge rolls back membership writes and does not notify observers. */
+    @Test
+    void categoryRenameRollsBackOnMembershipFailure() throws Exception {
+        Entry point = PointOfInterest.insert(waypoint(1, 2, "Category rollback"));
+        PointOfInterest.createCategory("old");
+        PointOfInterest.createCategory("existing");
+        PointOfInterest.addToCollection(point.id(), "old");
+        long destinationId;
+        try (Connection connection = DriverManager.getConnection(databaseUrl(), "sa", "");
+             var statement = connection.prepareStatement(
+                     "SELECT collection_id FROM poi_repository_collections WHERE name = ?")) {
+            statement.setString(1, "existing");
+            try (var result = statement.executeQuery()) {
+                assertTrue(result.next());
+                destinationId = result.getLong(1);
+            }
+        }
+        try (Connection connection = DriverManager.getConnection(databaseUrl(), "sa", "");
+             Statement statement = connection.createStatement()) {
+            statement.execute("ALTER TABLE poi_repository_collection_membership ADD CONSTRAINT "
+                    + "reject_category_rename_target CHECK (collection_id <> " + destinationId + ")");
+        }
+        List<ChangeEvent> events = new ArrayList<>();
+        Consumer<ChangeEvent> observer = events::add;
+        PointOfInterest.addObserver(observer);
+        try {
+            assertThrows(RepositoryException.class, () -> PointOfInterest.renameCategory("old", "existing"));
+            assertEquals(List.of("existing", "old"), PointOfInterest.findCategories().stream()
+                    .map(CollectionInfo::name).toList());
+            assertEquals(List.of("old"), PointOfInterest.collectionsFor(point.id()).stream()
+                    .map(CollectionInfo::name).toList());
+            assertTrue(events.isEmpty());
+        } finally {
+            PointOfInterest.removeObserver(observer);
+        }
+    }
+
+    /** Verifies category deletion removes memberships and rolls back fully if a catalog reference blocks deletion. */
+    @Test
+    void deletesCategoriesAndRollsBackWhenAReferencePreventsRemoval() throws Exception {
+        Entry first = PointOfInterest.insert(waypoint(1, 2, "Category first"));
+        Entry second = PointOfInterest.insert(waypoint(3, 4, "Category second"));
+        PointOfInterest.createCategory("unused");
+        PointOfInterest.createCategory("shared");
+        PointOfInterest.createCategory("keep");
+        PointOfInterest.addToCollection(first.id(), "shared");
+        PointOfInterest.addToCollection(first.id(), "keep");
+        PointOfInterest.addToCollection(second.id(), "shared");
+        List<ChangeEvent> events = new ArrayList<>();
+        Consumer<ChangeEvent> observer = events::add;
+        PointOfInterest.addObserver(observer);
+        try {
+            Instant firstBefore = PointOfInterest.find(first.id()).orElseThrow().modifiedAt();
+            Instant secondBefore = PointOfInterest.find(second.id()).orElseThrow().modifiedAt();
+            Thread.sleep(10);
+
+            assertEquals(2, PointOfInterest.deleteCategories(List.of("shared", "unused", "shared")));
+
+            assertEquals(List.of("keep"), PointOfInterest.collectionsFor(first.id()).stream()
+                    .map(CollectionInfo::name).toList());
+            assertTrue(PointOfInterest.collectionsFor(second.id()).isEmpty());
+            assertTrue(PointOfInterest.find(first.id()).orElseThrow().modifiedAt().isAfter(firstBefore));
+            assertTrue(PointOfInterest.find(second.id()).orElseThrow().modifiedAt().isAfter(secondBefore));
+            assertEquals(List.of(first.id(), second.id()), events.stream().map(event -> event.entry().id()).toList());
+            assertTrue(events.stream().allMatch(event -> event.type() == ChangeType.UPDATE));
+            assertEquals(0, PointOfInterest.deleteCategories(List.of("shared", "unused")));
+
+            PointOfInterest.createCategory("protected");
+            PointOfInterest.addToCollection(first.id(), "protected");
+            Entry beforeFailure = PointOfInterest.find(first.id()).orElseThrow();
+            int eventCountBeforeFailure = events.size();
+            try (Connection connection = DriverManager.getConnection(databaseUrl(), "sa", "");
+                 Statement statement = connection.createStatement()) {
+                statement.execute("CREATE TABLE poi_repository_category_guard (collection_id BIGINT NOT NULL "
+                        + "REFERENCES poi_repository_collections(collection_id))");
+                statement.execute("INSERT INTO poi_repository_category_guard SELECT collection_id "
+                        + "FROM poi_repository_collections WHERE name = 'protected'");
+            }
+
+            assertThrows(RepositoryException.class, () -> PointOfInterest.deleteCategories(List.of("protected")));
+
+            assertEquals(List.of("keep", "protected"), PointOfInterest.collectionsFor(first.id()).stream()
+                    .map(CollectionInfo::name).toList());
+            assertEquals(beforeFailure, PointOfInterest.find(first.id()).orElseThrow());
+            assertEquals(eventCountBeforeFailure, events.size());
+            assertTrue(PointOfInterest.findCategories().stream().anyMatch(category -> category.name().equals("protected")));
+        } finally {
+            PointOfInterest.removeObserver(observer);
+        }
+    }
+
+    /** Verifies assignment paths reuse the existing case-insensitive tag record instead of creating duplicates. */
+    @Test
+    void assignmentsReuseCaseInsensitiveTags() {
+        Entry added = PointOfInterest.insert(waypoint(1, 2, "Case-insensitive add"));
+        Entry replaced = PointOfInterest.insert(waypoint(3, 4, "Case-insensitive replace"));
+        Entry changed = PointOfInterest.insert(waypoint(5, 6, "Case-insensitive batch"));
+        Entry updated = PointOfInterest.insert(waypoint(7, 8, "Case-insensitive update"));
+        PointOfInterest.addTag(added.id(), "Hiking");
+        PointOfInterest.addTag(added.id(), "hiking");
+        PointOfInterest.replaceTags(replaced.id(), List.of("hiking", "HIKING"));
+        PointOfInterest.changeTags(List.of(changed.id()), List.of("hIkInG", "hiking"), List.of());
+        PointOfInterest.update(updated.id(), waypoint(7, 8, "Case-insensitive update"), null,
+                List.of("HIKING", "hiking"), List.of());
+
+        assertEquals(List.of("Hiking"), PointOfInterest.findTags());
+        assertEquals(List.of("Hiking"), PointOfInterest.tagsFor(added.id()));
+        assertEquals(List.of("Hiking"), PointOfInterest.tagsFor(replaced.id()));
+        assertEquals(List.of("Hiking"), PointOfInterest.tagsFor(changed.id()));
+        assertEquals(List.of("Hiking"), PointOfInterest.tagsFor(updated.id()));
+    }
+
+    /** Verifies bulk tag deletion updates each affected POI once and notifies observers after commit. */
+    @Test
+    void deletesTagCatalogEntriesAndNotifiesAffectedPoints() throws Exception {
+        Entry first = PointOfInterest.insert(waypoint(1, 2, "First"));
+        Entry second = PointOfInterest.insert(waypoint(3, 4, "Second"));
+        PointOfInterest.createTag("unused");
+        PointOfInterest.addTag(first.id(), "shared");
+        PointOfInterest.addTag(first.id(), "keep");
+        PointOfInterest.addTag(second.id(), "shared");
+        List<ChangeEvent> events = new ArrayList<>();
+        List<List<String>> observedTags = new ArrayList<>();
+        Consumer<ChangeEvent> observer = event -> {
+            events.add(event);
+            observedTags.add(PointOfInterest.tagsFor(event.entry().id()));
+        };
+        PointOfInterest.addObserver(observer);
+        try {
+            Instant firstBefore = PointOfInterest.find(first.id()).orElseThrow().modifiedAt();
+            Instant secondBefore = PointOfInterest.find(second.id()).orElseThrow().modifiedAt();
+            Thread.sleep(10);
+
+            assertEquals(2, PointOfInterest.deleteTags(List.of("shared", "unused", "shared")));
+
+            assertEquals(List.of("keep"), PointOfInterest.tagsFor(first.id()));
+            assertTrue(PointOfInterest.tagsFor(second.id()).isEmpty());
+            assertEquals(List.of("keep"), observedTags.getFirst());
+            assertTrue(observedTags.getLast().isEmpty());
+            assertTrue(PointOfInterest.find(first.id()).orElseThrow().modifiedAt().isAfter(firstBefore));
+            assertTrue(PointOfInterest.find(second.id()).orElseThrow().modifiedAt().isAfter(secondBefore));
+            assertEquals(List.of(first.id(), second.id()), events.stream().map(event -> event.entry().id()).toList());
+            assertTrue(events.stream().allMatch(event -> event.type() == ChangeType.UPDATE));
+            assertEquals(List.of("keep"), PointOfInterest.findTags());
+            assertEquals(0, PointOfInterest.deleteTags(List.of("shared", "unused")));
+            assertEquals(2, events.size());
+        } finally {
+            PointOfInterest.removeObserver(observer);
+        }
+    }
+
+    /** Verifies a failed tag-record deletion rolls back memberships and emits no observer events. */
+    @Test
+    void tagDeletionRollsBackWhenAReferencePreventsCatalogRemoval() throws Exception {
+        Entry point = PointOfInterest.insert(waypoint(1, 2, "Protected tag point"));
+        PointOfInterest.addTag(point.id(), "protected");
+        Entry before = PointOfInterest.find(point.id()).orElseThrow();
+        List<ChangeEvent> events = new ArrayList<>();
+        Consumer<ChangeEvent> observer = events::add;
+        PointOfInterest.addObserver(observer);
+        try {
+            try (Connection connection = DriverManager.getConnection(databaseUrl(), "sa", "");
+                 Statement statement = connection.createStatement()) {
+                statement.execute("CREATE TABLE poi_repository_tag_guard (tag_id BIGINT NOT NULL "
+                        + "REFERENCES poi_repository_tags(tag_id))");
+                statement.execute("INSERT INTO poi_repository_tag_guard SELECT tag_id "
+                        + "FROM poi_repository_tags WHERE name = 'protected'");
+            }
+
+            assertThrows(RepositoryException.class, () -> PointOfInterest.deleteTags(List.of("protected")));
+
+            assertEquals(List.of("protected"), PointOfInterest.findTags());
+            assertEquals(List.of("protected"), PointOfInterest.tagsFor(point.id()));
+            assertEquals(before, PointOfInterest.find(point.id()).orElseThrow());
+            assertTrue(events.isEmpty());
+        } finally {
+            PointOfInterest.removeObserver(observer);
+        }
+    }
+
     /** Verifies complete updates and that observers see all committed assignments. */
     @Test
     void updatesWaypointRegionAndAssignmentsTogether() {
@@ -558,13 +1017,13 @@ class PointOfInterestTest {
             Instant before = PointOfInterest.find(point.id()).orElseThrow().modifiedAt();
             Thread.sleep(10);
             PointOfInterest.replaceTags(point.id(), List.of("keep", "new", "new", "New"));
-            assertEquals(List.of("New", "keep", "new"), PointOfInterest.tagsFor(point.id()));
+            assertEquals(List.of("keep", "new"), PointOfInterest.tagsFor(point.id()));
             assertEquals(List.of("old"), PointOfInterest.tagsFor(other.id()));
-            assertEquals(List.of("New", "keep", "new", "old"), PointOfInterest.findTags());
+            assertEquals(List.of("keep", "new", "old"), PointOfInterest.findTags());
             assertEquals(1, events.size());
             assertEquals(ChangeType.UPDATE, events.getFirst().type());
             assertEquals(point.id(), events.getFirst().entry().id());
-            assertEquals(List.of(List.of("New", "keep", "new")), observedTags);
+            assertEquals(List.of(List.of("keep", "new")), observedTags);
             assertTrue(events.getFirst().entry().modifiedAt().isAfter(before));
 
             Instant changed = events.getFirst().entry().modifiedAt();

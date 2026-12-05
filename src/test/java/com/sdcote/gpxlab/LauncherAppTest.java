@@ -13,6 +13,28 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import static org.junit.jupiter.api.Assertions.*;
 
 class LauncherAppTest {
+    /** Verifies the tag manager is available as a launcher command. */
+    @Test
+    void includesManagePoiTagsCommand() {
+        LauncherCommand command = new LauncherApp().commands().stream()
+                .filter(item -> item.name().equals("Manage POI Tags"))
+                .findFirst().orElseThrow();
+
+        assertTrue(command.description().contains("tags"));
+        assertNotNull(command.action());
+    }
+
+    /** Verifies the category manager is available as a launcher command. */
+    @Test
+    void includesManageCategoriesCommand() {
+        LauncherCommand command = new LauncherApp().commands().stream()
+                .filter(item -> item.name().equals("Manage Categories"))
+                .findFirst().orElseThrow();
+
+        assertTrue(command.description().contains("categories"));
+        assertNotNull(command.action());
+    }
+
     @Test
     void commandValidatesAndRunsAction() {
         assertThrows(IllegalArgumentException.class, () -> new LauncherCommand(null, () -> {}));

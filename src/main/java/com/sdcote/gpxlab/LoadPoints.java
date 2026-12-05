@@ -48,6 +48,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.CancellationException;
 import java.util.function.BiConsumer;
 import java.util.regex.Matcher;
@@ -313,8 +314,9 @@ public final class LoadPoints {
             int recordsRead = waypoints.size();
             progress.accept(recordsRead == 0 ? 1.0 : 0.05,
                     "Read " + recordsRead + " top-level waypoint record" + (recordsRead == 1 ? "" : "s"));
-            Set<String> existingCollections = new HashSet<>();
-            PointOfInterest.findCollections().forEach(collection -> existingCollections.add(collection.name()));
+            Map<String, String> existingCategories = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+            PointOfInterest.findCategories().forEach(category -> existingCategories.putIfAbsent(
+                    category.name(), category.name()));
             LinkedHashSet<String> importTags = new LinkedHashSet<>();
             if (knownTags != null) {
                 for (String tag : parameters.tags()) {
@@ -336,11 +338,13 @@ public final class LoadPoints {
                 progress.accept(currentProgress, "Reading waypoint " + (index + 1) + " of " + recordsRead);
                 try {
                     WayPoint waypoint = createWaypoint(source, parameters.symbol());
-                    LinkedHashSet<String> pointCollections = new LinkedHashSet<>(parameters.collections());
-                    pointCollections.addAll(extensionCategories(source));
-                    for (String collection : pointCollections) {
-                        ensureCollection(collection, existingCollections);
-                        progress.accept(currentProgress, "Ensured collection '" + collection + "' for waypoint "
+                    LinkedHashSet<String> requestedCategories = new LinkedHashSet<>(parameters.collections());
+                    requestedCategories.addAll(extensionCategories(source));
+                    LinkedHashSet<String> pointCollections = new LinkedHashSet<>();
+                    for (String category : requestedCategories) {
+                        String canonicalName = ensureCategory(category, existingCategories);
+                        pointCollections.add(canonicalName);
+                        progress.accept(currentProgress, "Ensured category '" + canonicalName + "' for waypoint "
                                 + (index + 1) + " of " + recordsRead);
                     }
                     String extensionRegion = extensionRegion(source);
@@ -1145,13 +1149,26 @@ public final class LoadPoints {
     }
 
     /**
-     * Creates a collection only when its exact name is not already present.
+     * Resolves an imported category to its stored case-insensitive spelling, creating it when needed.
      *
-     * @param name collection name
-     * @param existingNames names already present or created during this import
+     * @param name imported category name
+     * @param existingNames category names already present or created during this import
+     * @return canonical repository category name
      */
-    private static void ensureCollection(String name, Set<String> existingNames) {
-        if (existingNames.add(name)) PointOfInterest.createCollection(name, null);
+    private static String ensureCategory(String name, Map<String, String> existingNames) {
+        String existing = existingNames.get(name);
+        if (existing != null) return existing;
+        if (PointOfInterest.createCategory(name)) {
+            existingNames.put(name, name);
+            return name;
+        }
+        String canonical = PointOfInterest.findCategories().stream()
+                .map(PointOfInterest.CollectionInfo::name)
+                .filter(category -> category.equalsIgnoreCase(name))
+                .findFirst()
+                .orElseThrow(() -> new IllegalStateException("Category disappeared during import: " + name));
+        existingNames.put(name, canonical);
+        return canonical;
     }
 
     /**

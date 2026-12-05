@@ -5,6 +5,8 @@ import coyote.commons.cfg.Config;
 import coyote.commons.dataframe.DataField;
 import coyote.commons.dataframe.DataFrame;
 import coyote.commons.log.Log;
+import com.sdcote.gpxlab.ui.PoiCategoryManagerDialog;
+import com.sdcote.gpxlab.ui.PoiTagManagerDialog;
 import javafx.application.Application;
 import javafx.application.Platform;
 import javafx.geometry.Insets;
@@ -27,16 +29,31 @@ public class LauncherApp extends Application {
     static final String BUTTON_HOVER_STYLE = "-fx-background-color: #4c5052; -fx-text-fill: #ffffff; -fx-font-size: 16px; -fx-padding: 15px; -fx-cursor: hand; -fx-background-radius: 5px;";
     static final String MENU_STYLE = "-fx-base: #3c3f41; -fx-background-color: #3c3f41; -fx-border-color: #4c5052; -fx-border-width: 0 0 1px 0; -fx-font-family: 'Segoe UI', sans-serif; -fx-font-size: 13px;";
     private static final String APP_TITLE = "GPXLab Launcher";
+    private Stage launcherStage;
     private final List<LauncherCommand> commands = List.of(
             new LauncherCommand("Sanitize GPX", "Remove selected information from a GPX file.", SanitizeGPX::display),
             new LauncherCommand("GPX Simplifier", "Simplify GPX tracks while preserving their centerline.", SimplifyGPX::display),
+            new LauncherCommand("KML to GPX", "Convert KML files to standard GPX 1.1.", KmlToGpxTask::display),
             new LauncherCommand("Add POIs", "Add points of interest near GPX tracks.", AddPois::display),
             new LauncherCommand("Load Points", "Import GPX waypoints into the points repository.", LoadPoints::display),
             new LauncherCommand("Get Points", "Search and export points from the repository.", GetPoints::display),
-            new LauncherCommand("Dedup Points", "Find and merge duplicate repository points.", DedupPoints::display));
+            new LauncherCommand("Dedup Points", "Find and merge duplicate repository points.", DedupPoints::display),
+            new LauncherCommand("Manage Categories", "Search, add, rename, and delete POI categories.",
+                    () -> PoiCategoryManagerDialog.show(launcherStage)),
+            new LauncherCommand("Manage POI Tags", "Search, add, and delete tags in the POI repository.",
+                    () -> PoiTagManagerDialog.show(launcherStage)));
 
     public static void main(String[] args) {
         launch(args);
+    }
+
+    /**
+     * Returns the immutable set of launcher commands.
+     *
+     * @return configured commands in display order
+     */
+    List<LauncherCommand> commands() {
+        return commands;
     }
 
     @Override
@@ -126,6 +143,7 @@ public class LauncherApp extends Application {
 
     @Override
     public void start(Stage stage) {
+        launcherStage = stage;
         BorderPane root = new BorderPane();
         root.setStyle(ROOT_STYLE);
         root.setTop(createMenuBar());

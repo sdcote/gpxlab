@@ -45,6 +45,7 @@ public abstract class PointOfInterest {
     private static final String TAG_TABLE = "poi_repository_tags";
     private static final String COLLECTION_MEMBERSHIP_TABLE = "poi_repository_collection_membership";
     private static final String TAG_MEMBERSHIP_TABLE = "poi_repository_tag_membership";
+    private static final String TAG_WILDCARD_CHARACTERS = "*?";
     private static final Map<String, String> LEGACY_COLUMN_RENAMES = Map.of(
             "CMT", "COMMENT", "DESC", "DESCRIPTION", "SRC", "SOURCE", "SYM", "SYMBOL");
     private static final List<String> REMOVED_WAYPOINT_COLUMNS = List.of("TIME", "MAGVAR", "GEOIDHEIGHT", "LINK",
@@ -97,6 +98,7 @@ public abstract class PointOfInterest {
     private static final Pattern AGE_OF_DGPS_DATA_ELEMENT =
             Pattern.compile("<ageofdgpsdata>\\s*[^<]*\\s*</ageofdgpsdata>");
     private static final Object DATA_SOURCE_LOCK = new Object();
+    private static final Object TAG_CATALOG_LOCK = new Object();
     private static final CopyOnWriteArrayList<Consumer<ChangeEvent>> OBSERVERS = new CopyOnWriteArrayList<>();
     private static volatile Path databaseFile = Path.of("db", DATABASE_NAME);
     private static volatile HikariDataSource dataSource;
@@ -217,7 +219,7 @@ public abstract class PointOfInterest {
 
     /**
      * Replaces a waypoint, its region, and its complete tag and collection assignments atomically.
-     * Duplicate names are ignored, unused tags and collections are retained, and missing collections
+     * Duplicate names are ignored, unused tags and categories are retained, and missing categories
      * are created without descriptions in the same transaction.
      * A successful update emits one event after commit.
      *
@@ -225,9 +227,8 @@ public abstract class PointOfInterest {
      * @param waypoint replacement waypoint
      * @param region replacement region, or null to clear it
      * @param tags desired exact tag names; empty clears assignments
-     * @param collections desired exact collection names; empty clears assignments
-     * @return the updated record, or empty when the POI does not exist
-     * @throws IllegalArgumentException if the ID or a name is invalid
+     * @param collections desired category names, matched without regard to case; empty clears assignments
+     * @throws IllegalArgumentException if the ID or a name is invalid, or a name contains a wildcard character
      * @throws NullPointerException if the waypoint, a collection of names, or a name is null
      * @throws RepositoryException if a database operation fails
      */
@@ -236,8 +237,8 @@ public abstract class PointOfInterest {
         validateId(id);
         validateWaypoint(waypoint);
         List<String> tagNames = validatedNames(tags, "tag");
-        List<String> collectionNames = validatedNames(collections, "collection");
-        Entry entry = executeTransaction("update POI waypoint and assignments " + id, connection -> {
+        List<String> collectionNames = validatedCategoryNames(collections);
+        Entry entry = executeTagTransaction("update POI waypoint and assignments " + id, connection -> {
             try (PreparedStatement statement = connection.prepareStatement(UPDATE_WAYPOINT)) {
                 bindWaypoint(statement, waypoint, 1);
                 statement.setLong(9, id);
@@ -251,13 +252,8 @@ public abstract class PointOfInterest {
             }
             List<Long> collectionIds = new ArrayList<>();
             for (String name : collectionNames) {
-                try (PreparedStatement statement = connection.prepareStatement("INSERT INTO " + COLLECTION_TABLE
-                        + " (name) SELECT ? WHERE NOT EXISTS (SELECT 1 FROM " + COLLECTION_TABLE + " WHERE name = ?)")) {
-                    statement.setString(1, name);
-                    statement.setString(2, name);
-                    statement.executeUpdate();
-                }
-                collectionIds.add(requireCollectionId(connection, name));
+                long collectionId = ensureCategory(connection, name);
+                if (!collectionIds.contains(collectionId)) collectionIds.add(collectionId);
             }
             for (String table : List.of(TAG_MEMBERSHIP_TABLE, COLLECTION_MEMBERSHIP_TABLE)) {
                 try (PreparedStatement statement = connection.prepareStatement("DELETE FROM " + table + " WHERE poi_id = ?")) {
@@ -266,7 +262,10 @@ public abstract class PointOfInterest {
                 }
             }
             for (String name : tagNames) {
-                insertRelation(connection, TAG_MEMBERSHIP_TABLE, "tag_id", ensureTag(connection, name), id);
+                long tagId = ensureTag(connection, name);
+                if (!relationExists(connection, TAG_MEMBERSHIP_TABLE, "tag_id", tagId, id)) {
+                    insertRelation(connection, TAG_MEMBERSHIP_TABLE, "tag_id", tagId, id);
+                }
             }
             for (long collectionId : collectionIds) {
                 insertRelation(connection, COLLECTION_MEMBERSHIP_TABLE, "collection_id", collectionId, id);
@@ -371,48 +370,53 @@ public abstract class PointOfInterest {
     }
 
     /**
-     * Creates a named collection for curated waypoints.
+     * Creates a named category/collection for curated waypoints. Catalog names are unique without regard to case.
      *
      * @param name unique collection name
      * @param description optional description of the collection
      * @return the persisted collection
-     * @throws IllegalArgumentException if the name is blank or exceeds the supported length
+     * @throws IllegalArgumentException if the name is blank, exceeds the supported length, or contains a wildcard
      * @throws NullPointerException if {@code name} is null
-     * @throws RepositoryException if a collection with that name exists or storage fails
+     * @throws RepositoryException if a case-insensitive duplicate exists or storage fails
      */
     public static CollectionInfo createCollection(String name, String description) {
-        validateName(name, "collection");
-        return executeTransaction("create POI collection", connection -> {
-            try (PreparedStatement statement = connection.prepareStatement(
-                    "INSERT INTO " + COLLECTION_TABLE + " (name, description) VALUES (?, ?)")) {
-                statement.setString(1, name);
-                bindNullableString(statement, 2, description);
-                statement.executeUpdate();
+        validateCategoryName(name);
+        return executeTagTransaction("create POI collection", connection -> {
+            if (!findCollectionsIgnoreCase(connection, name).isEmpty()) {
+                throw new SQLException("A POI category with that name already exists: " + name);
             }
+            insertCollection(connection, name, description);
             return findCollection(connection, name);
         });
     }
 
     /**
-     * Renames a collection and/or replaces its description.
+     * Renames a collection and/or replaces its description. A replacement name cannot duplicate a catalog name
+     * case-insensitively or contain category-search wildcard characters.
      *
      * @param currentName current exact collection name
      * @param name replacement collection name
      * @param description replacement description, or {@code null} to clear it
      * @return the updated collection, or empty when the current name does not exist
-     * @throws IllegalArgumentException if either name is blank or exceeds the supported length
+     * @throws IllegalArgumentException if either name is blank or the replacement name is invalid
      * @throws NullPointerException if either name is null
-     * @throws RepositoryException if storage fails or the new name is already in use
+     * @throws RepositoryException if storage fails or a case-insensitive duplicate name exists
      */
     public static Optional<CollectionInfo> updateCollection(String currentName, String name, String description) {
         validateName(currentName, "collection");
-        validateName(name, "collection");
-        return executeTransaction("update POI collection", connection -> {
+        validateCategoryName(name);
+        return executeTagTransaction("update POI collection", connection -> {
+            CollectionRecord current = findCollectionRecord(connection, currentName);
+            if (current == null) return Optional.empty();
+            if (findCollectionsIgnoreCase(connection, name).stream()
+                    .anyMatch(collection -> collection.collectionId() != current.collectionId())) {
+                throw new SQLException("A POI category with that name already exists: " + name);
+            }
             try (PreparedStatement statement = connection.prepareStatement("UPDATE " + COLLECTION_TABLE
-                    + " SET name = ?, description = ? WHERE name = ?")) {
+                    + " SET name = ?, description = ? WHERE collection_id = ?")) {
                 statement.setString(1, name);
                 bindNullableString(statement, 2, description);
-                statement.setString(3, currentName);
+                statement.setLong(3, current.collectionId());
                 if (statement.executeUpdate() == 0) return Optional.empty();
             }
             return Optional.of(findCollection(connection, name));
@@ -430,6 +434,169 @@ public abstract class PointOfInterest {
     }
 
     /**
+     * Lists all named categories in the POI repository. Categories share the collection catalog and retain
+     * collection descriptions for compatibility with existing repository clients.
+     *
+     * @return immutable category list ordered by name
+     * @throws RepositoryException if a database operation fails
+     */
+    public static List<CollectionInfo> findCategories() {
+        return findCollections();
+    }
+
+    /**
+     * Creates a category if no case-insensitive match already exists.
+     *
+     * @param name category name
+     * @return whether a new category was created
+     * @throws IllegalArgumentException if the name is blank, too long, or contains a wildcard character
+     * @throws NullPointerException if {@code name} is null
+     * @throws RepositoryException if storage fails
+     */
+    public static boolean createCategory(String name) {
+        validateCategoryName(name);
+        return executeTagTransaction("create POI category", connection -> {
+            if (!findCollectionsIgnoreCase(connection, name).isEmpty()) return false;
+            insertCollection(connection, name, null);
+            return true;
+        });
+    }
+
+    /**
+     * Renames an exact category, merging memberships into a case-insensitive match when one exists.
+     * The destination description is retained during a merge; a simple rename retains the source description.
+     * Affected POIs receive one timestamp update and one observer event after commit.
+     *
+     * @param currentName exact existing category name to rename
+     * @param newName requested replacement name
+     * @return whether the source category existed and the operation completed
+     * @throws NullPointerException if either name is null
+     * @throws IllegalArgumentException if the current name is blank or the replacement name is invalid
+     * @throws RepositoryException if a database operation fails
+     */
+    public static boolean renameCategory(String currentName, String newName) {
+        validateName(currentName, "category");
+        validateCategoryName(newName);
+        CategoryRename rename = executeTagTransaction("rename POI category", connection -> {
+            CollectionRecord source = findCollectionRecord(connection, currentName);
+            if (source == null) return new CategoryRename(false, List.of());
+
+            List<CollectionRecord> destinationMatches = findCollectionsIgnoreCase(connection, newName);
+            List<CollectionRecord> otherMatches = destinationMatches.stream()
+                    .filter(category -> category.collectionId() != source.collectionId()).toList();
+            if (otherMatches.isEmpty()) {
+                if (source.name().equals(newName)) return new CategoryRename(true, List.of());
+                List<Long> poiIds = lockPois(connection,
+                        selectPoiIdsForCollections(connection, List.of(source.collectionId())));
+                try (PreparedStatement statement = connection.prepareStatement(
+                        "UPDATE " + COLLECTION_TABLE + " SET name = ? WHERE collection_id = ?")) {
+                    statement.setString(1, newName);
+                    statement.setLong(2, source.collectionId());
+                    if (statement.executeUpdate() != 1) {
+                        throw new SQLException("POI category disappeared during rename");
+                    }
+                }
+                return new CategoryRename(true, updateAffectedPois(connection, poiIds));
+            }
+
+            CollectionRecord canonical = destinationMatches.stream()
+                    .filter(category -> category.name().equals(newName)).findFirst().orElse(otherMatches.getFirst());
+            List<Long> categoryIdsToRemove = destinationMatches.stream()
+                    .filter(category -> category.collectionId() != canonical.collectionId())
+                    .map(CollectionRecord::collectionId).distinct().sorted().toList();
+            if (canonical.collectionId() != source.collectionId()
+                    && !categoryIdsToRemove.contains(source.collectionId())) {
+                categoryIdsToRemove = new ArrayList<>(categoryIdsToRemove);
+                categoryIdsToRemove.add(source.collectionId());
+                categoryIdsToRemove = categoryIdsToRemove.stream().distinct().sorted().toList();
+            }
+
+            List<Long> poiIds = lockPois(connection,
+                    selectPoiIdsForCollections(connection, categoryIdsToRemove));
+            for (long poiId : poiIds) {
+                for (long categoryId : categoryIdsToRemove) {
+                    if (relationExists(connection, COLLECTION_MEMBERSHIP_TABLE, "collection_id", categoryId, poiId)
+                            && !relationExists(connection, COLLECTION_MEMBERSHIP_TABLE, "collection_id",
+                            canonical.collectionId(), poiId)) {
+                        insertRelation(connection, COLLECTION_MEMBERSHIP_TABLE, "collection_id",
+                                canonical.collectionId(), poiId);
+                    }
+                }
+            }
+            String placeholders = String.join(", ", java.util.Collections.nCopies(categoryIdsToRemove.size(), "?"));
+            try (PreparedStatement statement = connection.prepareStatement("DELETE FROM "
+                    + COLLECTION_MEMBERSHIP_TABLE + " WHERE collection_id IN (" + placeholders + ")")) {
+                for (int index = 0; index < categoryIdsToRemove.size(); index++) {
+                    statement.setLong(index + 1, categoryIdsToRemove.get(index));
+                }
+                statement.executeUpdate();
+            }
+            try (PreparedStatement statement = connection.prepareStatement("DELETE FROM "
+                    + COLLECTION_TABLE + " WHERE collection_id IN (" + placeholders + ")")) {
+                for (int index = 0; index < categoryIdsToRemove.size(); index++) {
+                    statement.setLong(index + 1, categoryIdsToRemove.get(index));
+                }
+                if (statement.executeUpdate() != categoryIdsToRemove.size()) {
+                    throw new SQLException("A POI category disappeared during merge");
+                }
+            }
+            return new CategoryRename(true, updateAffectedPois(connection, poiIds));
+        });
+        rename.updatedEntries().forEach(entry -> notifyObservers(new ChangeEvent(ChangeType.UPDATE, entry)));
+        return rename.renamed();
+    }
+
+    /**
+     * Deletes exact category names, removing their POI memberships in the same transaction.
+     * Affected POIs are timestamped once and notified only after commit.
+     *
+     * @param names exact category names to remove
+     * @return number of category records deleted
+     * @throws IllegalArgumentException if a name is blank or too long
+     * @throws NullPointerException if the collection or one of its names is null
+     * @throws RepositoryException if a database operation fails
+     */
+    public static int deleteCategories(Collection<String> names) {
+        List<String> categoryNames = validatedNames(names, "category");
+        if (categoryNames.isEmpty()) return 0;
+        String placeholders = String.join(", ", java.util.Collections.nCopies(categoryNames.size(), "?"));
+        CategoryDeletion deletion = executeTagTransaction("delete POI categories", connection -> {
+            List<Long> categoryIds = new ArrayList<>();
+            try (PreparedStatement statement = connection.prepareStatement("SELECT collection_id FROM "
+                    + COLLECTION_TABLE + " WHERE name IN (" + placeholders + ") ORDER BY collection_id")) {
+                for (int index = 0; index < categoryNames.size(); index++) {
+                    statement.setString(index + 1, categoryNames.get(index));
+                }
+                try (ResultSet result = statement.executeQuery()) {
+                    while (result.next()) categoryIds.add(result.getLong(1));
+                }
+            }
+
+            List<Long> poiIds = lockPois(connection, selectPoiIdsForCollections(connection, categoryIds));
+            String categoryIdPlaceholders = String.join(", ", java.util.Collections.nCopies(categoryIds.size(), "?"));
+            try (PreparedStatement statement = connection.prepareStatement("DELETE FROM "
+                    + COLLECTION_MEMBERSHIP_TABLE + " WHERE collection_id IN (" + categoryIdPlaceholders + ")")) {
+                for (int index = 0; index < categoryIds.size(); index++) {
+                    statement.setLong(index + 1, categoryIds.get(index));
+                }
+                statement.executeUpdate();
+            }
+            List<Entry> changed = updateAffectedPois(connection, poiIds);
+            int deleted;
+            try (PreparedStatement statement = connection.prepareStatement("DELETE FROM " + COLLECTION_TABLE
+                    + " WHERE name IN (" + placeholders + ")")) {
+                for (int index = 0; index < categoryNames.size(); index++) {
+                    statement.setString(index + 1, categoryNames.get(index));
+                }
+                deleted = statement.executeUpdate();
+            }
+            return new CategoryDeletion(deleted, changed);
+        });
+        deletion.updatedEntries().forEach(entry -> notifyObservers(new ChangeEvent(ChangeType.UPDATE, entry)));
+        return deletion.deletedCategoryCount();
+    }
+
+    /**
      * Deletes a collection and its memberships, updating and notifying all affected POIs.
      *
      * @param name exact collection name
@@ -440,7 +607,7 @@ public abstract class PointOfInterest {
      */
     public static boolean deleteCollection(String name) {
         validateName(name, "collection");
-        List<Entry> changed = executeTransaction("delete POI collection", connection -> {
+        List<Entry> changed = executeTagTransaction("delete POI collection", connection -> {
             try (PreparedStatement statement = connection.prepareStatement("UPDATE " + POI_TABLE
                     + " SET \"modified_at\" = CURRENT_TIMESTAMP WHERE \"id\" IN (SELECT poi_id FROM "
                     + COLLECTION_MEMBERSHIP_TABLE + " WHERE collection_id = (SELECT collection_id FROM "
@@ -465,25 +632,29 @@ public abstract class PointOfInterest {
     }
 
     /**
-     * Adds a POI to the named collection. Repeating an existing assignment has no effect.
+     * Adds a POI to the named category/collection using a case-insensitive catalog match. Repeating an existing
+     * assignment has no effect.
      *
      * @param id positive POI identifier
-     * @param collectionName exact collection name
-     * @throws IllegalArgumentException if the ID is invalid, the POI is missing, or the collection is missing
+     * @param collectionName category name, matched without regard to case
+     * @throws IllegalArgumentException if the ID is invalid, the POI or category is missing, or the name is invalid
      * @throws NullPointerException if {@code collectionName} is null
      * @throws RepositoryException if a database operation fails
      */
     public static void addToCollection(long id, String collectionName) {
-        notifyRelationshipChange(id, "add POI to collection", connection -> {
-            long collectionId = requireCollectionId(connection, collectionName);
-            requirePoi(connection, id);
-            if (relationExists(connection, COLLECTION_MEMBERSHIP_TABLE, "collection_id", collectionId, id)) {
-                return null;
-            }
-            insertRelation(connection, COLLECTION_MEMBERSHIP_TABLE, "collection_id", collectionId, id);
-            updateModifiedAt(connection, id);
-            return find(connection, id);
-        });
+        synchronized (TAG_CATALOG_LOCK) {
+            notifyRelationshipChange(id, "add POI to collection", connection -> {
+                validateCategoryName(collectionName);
+                long collectionId = requireCategoryId(connection, collectionName);
+                requirePoi(connection, id);
+                if (relationExists(connection, COLLECTION_MEMBERSHIP_TABLE, "collection_id", collectionId, id)) {
+                    return null;
+                }
+                insertRelation(connection, COLLECTION_MEMBERSHIP_TABLE, "collection_id", collectionId, id);
+                updateModifiedAt(connection, id);
+                return find(connection, id);
+            });
+        }
     }
 
     /**
@@ -499,7 +670,7 @@ public abstract class PointOfInterest {
     public static boolean removeFromCollection(long id, String collectionName) {
         validateId(id);
         validateName(collectionName, "collection");
-        Entry changed = executeTransaction("remove POI from collection", connection -> {
+        Entry changed = executeTagTransaction("remove POI from collection", connection -> {
             try (PreparedStatement statement = connection.prepareStatement("DELETE FROM "
                     + COLLECTION_MEMBERSHIP_TABLE + " WHERE poi_id = ? AND collection_id = (SELECT collection_id FROM "
                     + COLLECTION_TABLE + " WHERE name = ?)")) {
@@ -536,20 +707,22 @@ public abstract class PointOfInterest {
      *
      * @param id positive POI identifier
      * @param tagName exact tag name
-     * @throws IllegalArgumentException if the ID is invalid or the POI is missing
+     * @throws IllegalArgumentException if the ID is invalid, the POI is missing, or the tag name is invalid
      * @throws NullPointerException if {@code tagName} is null
      * @throws RepositoryException if a database operation fails
      */
     public static void addTag(long id, String tagName) {
-        notifyRelationshipChange(id, "add POI tag", connection -> {
-            validateName(tagName, "tag");
-            requirePoi(connection, id);
-            long tagId = ensureTag(connection, tagName);
-            if (relationExists(connection, TAG_MEMBERSHIP_TABLE, "tag_id", tagId, id)) return null;
-            insertRelation(connection, TAG_MEMBERSHIP_TABLE, "tag_id", tagId, id);
-            updateModifiedAt(connection, id);
-            return find(connection, id);
-        });
+        synchronized (TAG_CATALOG_LOCK) {
+            notifyRelationshipChange(id, "add POI tag", connection -> {
+                validateTagName(tagName);
+                requirePoi(connection, id);
+                long tagId = ensureTag(connection, tagName);
+                if (relationExists(connection, TAG_MEMBERSHIP_TABLE, "tag_id", tagId, id)) return null;
+                insertRelation(connection, TAG_MEMBERSHIP_TABLE, "tag_id", tagId, id);
+                updateModifiedAt(connection, id);
+                return find(connection, id);
+            });
+        }
     }
 
     /**
@@ -559,46 +732,50 @@ public abstract class PointOfInterest {
      *
      * @param id positive POI identifier
      * @param tagNames desired exact tag names
-     * @throws IllegalArgumentException if the ID is invalid, the POI is missing, or a name is invalid
+     * @throws IllegalArgumentException if the ID or a name is invalid, the POI is missing, or a tag contains a wildcard
      * @throws NullPointerException if the collection or a name is null
      * @throws RepositoryException if a database operation fails
      */
     public static void replaceTags(long id, Collection<String> tagNames) {
         validateId(id);
         List<String> names = validatedNames(tagNames, "tag");
-        notifyRelationshipChange(id, "replace POI tags", connection -> {
-            try (PreparedStatement lock = connection.prepareStatement(
-                    "SELECT \"id\" FROM " + POI_TABLE + " WHERE \"id\" = ? FOR UPDATE")) {
-                lock.setLong(1, id);
-                try (ResultSet result = lock.executeQuery()) {
-                    if (!result.next()) throw new IllegalArgumentException("Unknown POI ID: " + id);
-                }
-            }
-            Set<String> existing = new LinkedHashSet<>(selectNames(connection,
-                    "SELECT t.name FROM " + TAG_TABLE + " t JOIN " + TAG_MEMBERSHIP_TABLE
-                            + " m ON m.tag_id = t.tag_id WHERE m.poi_id = ?",
-                    statement -> statement.setLong(1, id)));
-            Set<String> desired = new LinkedHashSet<>(names);
-            if (existing.equals(desired)) return null;
-            try (PreparedStatement delete = connection.prepareStatement("DELETE FROM " + TAG_MEMBERSHIP_TABLE
-                    + " WHERE poi_id = ? AND tag_id = (SELECT tag_id FROM " + TAG_TABLE + " WHERE name = ?)")) {
-                for (String name : existing) {
-                    if (!desired.contains(name)) {
-                        delete.setLong(1, id);
-                        delete.setString(2, name);
-                        delete.executeUpdate();
+        synchronized (TAG_CATALOG_LOCK) {
+            notifyRelationshipChange(id, "replace POI tags", connection -> {
+                try (PreparedStatement lock = connection.prepareStatement(
+                        "SELECT \"id\" FROM " + POI_TABLE + " WHERE \"id\" = ? FOR UPDATE")) {
+                    lock.setLong(1, id);
+                    try (ResultSet result = lock.executeQuery()) {
+                        if (!result.next()) throw new IllegalArgumentException("Unknown POI ID: " + id);
                     }
                 }
-            }
-            for (String name : desired) {
-                if (!existing.contains(name)) {
-                    long tagId = ensureTag(connection, name);
-                    insertRelation(connection, TAG_MEMBERSHIP_TABLE, "tag_id", tagId, id);
+                Set<String> existing = new LinkedHashSet<>(selectNames(connection,
+                        "SELECT t.name FROM " + TAG_TABLE + " t JOIN " + TAG_MEMBERSHIP_TABLE
+                                + " m ON m.tag_id = t.tag_id WHERE m.poi_id = ?",
+                        statement -> statement.setLong(1, id)));
+                Set<String> desired = new LinkedHashSet<>(names);
+                if (sameTagNames(existing, desired)) return null;
+                try (PreparedStatement delete = connection.prepareStatement("DELETE FROM " + TAG_MEMBERSHIP_TABLE
+                        + " WHERE poi_id = ? AND tag_id = (SELECT tag_id FROM " + TAG_TABLE + " WHERE name = ?)")) {
+                    for (String name : existing) {
+                        if (!desired.contains(name)) {
+                            delete.setLong(1, id);
+                            delete.setString(2, name);
+                            delete.executeUpdate();
+                        }
+                    }
                 }
-            }
-            updateModifiedAt(connection, id);
-            return find(connection, id);
-        });
+                for (String name : desired) {
+                    if (!existing.contains(name)) {
+                        long tagId = ensureTag(connection, name);
+                        if (!relationExists(connection, TAG_MEMBERSHIP_TABLE, "tag_id", tagId, id)) {
+                            insertRelation(connection, TAG_MEMBERSHIP_TABLE, "tag_id", tagId, id);
+                        }
+                    }
+                }
+                updateModifiedAt(connection, id);
+                return find(connection, id);
+            });
+        }
     }
 
     /**
@@ -611,7 +788,8 @@ public abstract class PointOfInterest {
      * @param assignedTags exact tag names to add
      * @param unassignedTags exact tag names to remove
      * @throws NullPointerException if a collection or any element is null
-     * @throws IllegalArgumentException if an ID or name is invalid, a POI is missing, or names overlap
+     * @throws IllegalArgumentException if an ID or name is invalid, a tag contains a wildcard, a POI is missing,
+     *         or names overlap
      * @throws RepositoryException if a database operation fails
      */
     public static void changeTags(Collection<Long> ids, Collection<String> assignedTags,
@@ -629,7 +807,7 @@ public abstract class PointOfInterest {
             throw new IllegalArgumentException("A tag cannot be both assigned and unassigned");
         }
         List<Long> orderedIds = uniqueIds.stream().sorted().toList();
-        List<Entry> changed = executeTransaction("change POI tags", connection -> {
+        List<Entry> changed = executeTagTransaction("change POI tags", connection -> {
             try (PreparedStatement lock = connection.prepareStatement(
                     "SELECT \"id\" FROM " + POI_TABLE + " WHERE \"id\" = ? FOR UPDATE")) {
                 for (long id : orderedIds) {
@@ -680,7 +858,7 @@ public abstract class PointOfInterest {
     public static boolean removeTag(long id, String tagName) {
         validateId(id);
         validateName(tagName, "tag");
-        Entry changed = executeTransaction("remove POI tag", connection -> {
+        Entry changed = executeTagTransaction("remove POI tag", connection -> {
             try (PreparedStatement statement = connection.prepareStatement("DELETE FROM "
                     + TAG_MEMBERSHIP_TABLE + " WHERE poi_id = ? AND tag_id = (SELECT tag_id FROM " + TAG_TABLE
                     + " WHERE name = ?)")) {
@@ -721,6 +899,176 @@ public abstract class PointOfInterest {
     public static List<String> findTags() {
         return executeRead("list POI tag names", connection -> selectNames(connection,
                 "SELECT name FROM " + TAG_TABLE + " ORDER BY name", statement -> { }));
+    }
+
+    /**
+     * Adds an unassigned tag to the system-wide catalog.
+     * Catalog creation rejects names that already exist without regard to case.
+     *
+     * @param name tag name to add
+     * @return whether a new tag record was created
+     * @throws NullPointerException if {@code name} is null
+     * @throws IllegalArgumentException if the name is blank, too long, or contains a wildcard character
+     * @throws RepositoryException if a database operation fails
+     */
+    public static boolean createTag(String name) {
+        validateTagName(name);
+        return executeTagTransaction("create POI tag", connection -> {
+            List<String> existing = selectNames(connection, "SELECT name FROM " + TAG_TABLE, statement -> { });
+            if (existing.stream().anyMatch(tag -> tag.equalsIgnoreCase(name))) return false;
+            try (PreparedStatement statement = connection.prepareStatement(
+                    "INSERT INTO " + TAG_TABLE + " (name) VALUES (?)")) {
+                statement.setString(1, name);
+                if (statement.executeUpdate() != 1) throw new SQLException("POI tag insert did not create one row");
+            }
+            return true;
+        });
+    }
+
+    /**
+     * Renames an exact catalog tag, merging its assignments into an existing case-insensitive match when present.
+     * Legacy case variants of the destination are consolidated into one catalog row as part of the merge.
+     * Affected POIs receive one timestamp update and one observer event after the transaction commits.
+     *
+     * @param currentName exact existing tag name to rename
+     * @param newName requested replacement name
+     * @return whether the source tag existed and the operation completed
+     * @throws NullPointerException if either name is null
+     * @throws IllegalArgumentException if the current name is blank or the replacement name is invalid
+     * @throws RepositoryException if a database operation fails
+     */
+    public static boolean renameTag(String currentName, String newName) {
+        validateName(currentName, "tag");
+        validateTagName(newName);
+        TagRename rename = executeTagTransaction("rename POI tag", connection -> {
+            TagRecord source = findTag(connection, currentName);
+            if (source == null) return new TagRename(false, List.of());
+
+            List<TagRecord> destinationMatches = findTagsIgnoreCase(connection, newName);
+            List<TagRecord> otherMatches = destinationMatches.stream()
+                    .filter(tag -> tag.tagId() != source.tagId()).toList();
+            if (otherMatches.isEmpty()) {
+                if (!source.name().equals(newName)) {
+                    List<Long> poiIds = lockPois(connection, selectPoiIdsForTags(connection, List.of(source.tagId())));
+                    try (PreparedStatement statement = connection.prepareStatement(
+                            "UPDATE " + TAG_TABLE + " SET name = ? WHERE tag_id = ?")) {
+                        statement.setString(1, newName);
+                        statement.setLong(2, source.tagId());
+                        if (statement.executeUpdate() != 1) throw new SQLException("POI tag disappeared during rename");
+                    }
+                    List<Entry> entries = updateAffectedPois(connection, poiIds);
+                    return new TagRename(true, entries);
+                }
+                return new TagRename(true, List.of());
+            }
+
+            TagRecord canonical = destinationMatches.stream().filter(tag -> tag.name().equals(newName))
+                    .findFirst().orElse(otherMatches.getFirst());
+            List<Long> tagIdsToRemove = destinationMatches.stream()
+                    .filter(tag -> tag.tagId() != canonical.tagId())
+                    .map(TagRecord::tagId).distinct().sorted().toList();
+            if (canonical.tagId() != source.tagId() && !tagIdsToRemove.contains(source.tagId())) {
+                tagIdsToRemove = new ArrayList<>(tagIdsToRemove);
+                tagIdsToRemove.add(source.tagId());
+                tagIdsToRemove = tagIdsToRemove.stream().distinct().sorted().toList();
+            }
+
+            List<Long> poiIds = lockPois(connection, selectPoiIdsForTags(connection, tagIdsToRemove));
+            for (long poiId : poiIds) {
+                for (long tagId : tagIdsToRemove) {
+                    if (relationExists(connection, TAG_MEMBERSHIP_TABLE, "tag_id", tagId, poiId)
+                            && !relationExists(connection, TAG_MEMBERSHIP_TABLE, "tag_id", canonical.tagId(), poiId)) {
+                        insertRelation(connection, TAG_MEMBERSHIP_TABLE, "tag_id", canonical.tagId(), poiId);
+                    }
+                }
+            }
+            String placeholders = String.join(", ", java.util.Collections.nCopies(tagIdsToRemove.size(), "?"));
+            try (PreparedStatement statement = connection.prepareStatement("DELETE FROM "
+                    + TAG_MEMBERSHIP_TABLE + " WHERE tag_id IN (" + placeholders + ")")) {
+                for (int index = 0; index < tagIdsToRemove.size(); index++) {
+                    statement.setLong(index + 1, tagIdsToRemove.get(index));
+                }
+                statement.executeUpdate();
+            }
+            try (PreparedStatement statement = connection.prepareStatement(
+                    "DELETE FROM " + TAG_TABLE + " WHERE tag_id IN (" + placeholders + ")")) {
+                for (int index = 0; index < tagIdsToRemove.size(); index++) {
+                    statement.setLong(index + 1, tagIdsToRemove.get(index));
+                }
+                if (statement.executeUpdate() != tagIdsToRemove.size()) {
+                    throw new SQLException("A POI tag disappeared during merge");
+                }
+            }
+            return new TagRename(true, updateAffectedPois(connection, poiIds));
+        });
+        rename.updatedEntries().forEach(entry -> notifyObservers(new ChangeEvent(ChangeType.UPDATE, entry)));
+        return rename.renamed();
+    }
+
+    /**
+     * Deletes exact tag names, removing their POI memberships and updating affected POI timestamps
+     * in the same transaction. Observers are notified once for each affected POI after commit.
+     *
+     * @param names exact tag names to delete
+     * @return number of tag records deleted
+     * @throws NullPointerException if the collection or a name is null
+     * @throws IllegalArgumentException if a name is blank or exceeds 512 characters
+     * @throws RepositoryException if a database operation fails
+     */
+    public static int deleteTags(Collection<String> names) {
+        List<String> tagNames = validatedNames(names, "tag");
+        if (tagNames.isEmpty()) return 0;
+        String placeholders = String.join(", ", java.util.Collections.nCopies(tagNames.size(), "?"));
+        TagDeletion deletion = executeTagTransaction("delete POI tags", connection -> {
+            List<Long> poiIds = new ArrayList<>();
+            String affectedPoiSql = "SELECT DISTINCT m.poi_id FROM " + TAG_MEMBERSHIP_TABLE + " m JOIN "
+                    + TAG_TABLE + " t ON t.tag_id = m.tag_id WHERE t.name IN (" + placeholders
+                    + ") ORDER BY m.poi_id";
+            try (PreparedStatement statement = connection.prepareStatement(affectedPoiSql)) {
+                for (int index = 0; index < tagNames.size(); index++) statement.setString(index + 1, tagNames.get(index));
+                try (ResultSet result = statement.executeQuery()) {
+                    while (result.next()) poiIds.add(result.getLong(1));
+                }
+            }
+
+            List<Long> lockedPoiIds = new ArrayList<>();
+            try (PreparedStatement lock = connection.prepareStatement(
+                    "SELECT \"id\" FROM " + POI_TABLE + " WHERE \"id\" = ? FOR UPDATE")) {
+                for (long id : poiIds) {
+                    lock.setLong(1, id);
+                    try (ResultSet result = lock.executeQuery()) {
+                        if (result.next()) lockedPoiIds.add(id);
+                    }
+                }
+            }
+
+            int deletedMemberships;
+            try (PreparedStatement statement = connection.prepareStatement("DELETE FROM " + TAG_MEMBERSHIP_TABLE
+                    + " WHERE tag_id IN (SELECT tag_id FROM " + TAG_TABLE + " WHERE name IN ("
+                    + placeholders + "))")) {
+                for (int index = 0; index < tagNames.size(); index++) statement.setString(index + 1, tagNames.get(index));
+                deletedMemberships = statement.executeUpdate();
+            }
+
+            List<Entry> updatedEntries = new ArrayList<>();
+            if (deletedMemberships > 0) {
+                for (long id : lockedPoiIds) updateModifiedAt(connection, id);
+                for (long id : lockedPoiIds) {
+                    Entry entry = find(connection, id);
+                    if (entry != null) updatedEntries.add(entry);
+                }
+            }
+
+            int deletedTagCount;
+            try (PreparedStatement statement = connection.prepareStatement(
+                    "DELETE FROM " + TAG_TABLE + " WHERE name IN (" + placeholders + ")")) {
+                for (int index = 0; index < tagNames.size(); index++) statement.setString(index + 1, tagNames.get(index));
+                deletedTagCount = statement.executeUpdate();
+            }
+            return new TagDeletion(deletedTagCount, List.copyOf(updatedEntries));
+        });
+        deletion.updatedEntries().forEach(entry -> notifyObservers(new ChangeEvent(ChangeType.UPDATE, entry)));
+        return deletion.deletedTagCount();
     }
 
     /**
@@ -1372,6 +1720,21 @@ public abstract class PointOfInterest {
     }
 
     /**
+     * Executes a tag, category, or assignment transaction while serializing catalog writers in this process.
+     *
+     * @param operation human-readable operation description
+     * @param task transactional JDBC work
+     * @param <T> result type
+     * @return result from the committed operation
+     * @throws RepositoryException if the operation or transaction fails
+     */
+    private static <T> T executeTagTransaction(String operation, SqlTask<T> task) {
+        synchronized (TAG_CATALOG_LOCK) {
+            return executeTransaction(operation, task);
+        }
+    }
+
+    /**
      * Finds a collection by its exact name using the supplied connection.
      *
      * @param connection active database connection
@@ -1388,6 +1751,103 @@ public abstract class PointOfInterest {
                         result.getString("description")) : null;
             }
         }
+    }
+
+    /**
+     * Finds an exact collection catalog row with its database identifier and description.
+     *
+     * @param connection active database connection
+     * @param name exact collection name
+     * @return matching record, or {@code null} if absent
+     * @throws SQLException if the query fails
+     */
+    private static CollectionRecord findCollectionRecord(Connection connection, String name) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement("SELECT collection_id, name, description FROM "
+                + COLLECTION_TABLE + " WHERE name = ?")) {
+            statement.setString(1, name);
+            try (ResultSet result = statement.executeQuery()) {
+                return result.next() ? new CollectionRecord(result.getLong("collection_id"),
+                        result.getString("name"), result.getString("description")) : null;
+            }
+        }
+    }
+
+    /**
+     * Finds collection records matching a name without regard to case, ordered by stable database ID.
+     *
+     * @param connection active database connection
+     * @param name category name to compare
+     * @return immutable matching collection records
+     * @throws SQLException if the query fails
+     */
+    private static List<CollectionRecord> findCollectionsIgnoreCase(Connection connection, String name)
+            throws SQLException {
+        List<CollectionRecord> matches = new ArrayList<>();
+        try (PreparedStatement statement = connection.prepareStatement("SELECT collection_id, name, description FROM "
+                + COLLECTION_TABLE + " ORDER BY collection_id");
+             ResultSet result = statement.executeQuery()) {
+            while (result.next()) {
+                String storedName = result.getString("name");
+                if (storedName.equalsIgnoreCase(name)) {
+                    matches.add(new CollectionRecord(result.getLong("collection_id"), storedName,
+                            result.getString("description")));
+                }
+            }
+        }
+        return List.copyOf(matches);
+    }
+
+    /**
+     * Inserts a category row and returns its generated collection identifier.
+     *
+     * @param connection active database connection
+     * @param name validated category name
+     * @param description optional description
+     * @return generated category identifier
+     * @throws SQLException if the category cannot be inserted or its ID cannot be read
+     */
+    private static long insertCollection(Connection connection, String name, String description) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement("INSERT INTO " + COLLECTION_TABLE
+                + " (name, description) VALUES (?, ?)", Statement.RETURN_GENERATED_KEYS)) {
+            statement.setString(1, name);
+            bindNullableString(statement, 2, description);
+            if (statement.executeUpdate() != 1) throw new SQLException("POI category insert did not create one row");
+            try (ResultSet result = statement.getGeneratedKeys()) {
+                if (!result.next()) throw new SQLException("POI category insert returned no generated ID");
+                return result.getLong(1);
+            }
+        }
+    }
+
+    /**
+     * Finds or creates a category using case-insensitive catalog matching.
+     *
+     * @param connection active database connection
+     * @param name validated category name
+     * @return canonical collection identifier
+     * @throws SQLException if the catalog cannot be queried or written
+     */
+    private static long ensureCategory(Connection connection, String name) throws SQLException {
+        validateCategoryName(name);
+        List<CollectionRecord> matches = findCollectionsIgnoreCase(connection, name);
+        if (!matches.isEmpty()) return matches.getFirst().collectionId();
+        return insertCollection(connection, name, null);
+    }
+
+    /**
+     * Finds a category identifier by case-insensitive name or rejects an unknown name.
+     *
+     * @param connection active database connection
+     * @param name validated category name
+     * @return canonical collection identifier
+     * @throws SQLException if the query fails
+     * @throws IllegalArgumentException if the category does not exist
+     */
+    private static long requireCategoryId(Connection connection, String name) throws SQLException {
+        validateCategoryName(name);
+        List<CollectionRecord> matches = findCollectionsIgnoreCase(connection, name);
+        if (matches.isEmpty()) throw new IllegalArgumentException("Unknown POI category: " + name);
+        return matches.getFirst().collectionId();
     }
 
     /**
@@ -1496,6 +1956,21 @@ public abstract class PointOfInterest {
     }
 
     /**
+     * Validates and de-duplicates category names while rejecting search wildcard characters.
+     *
+     * @param names requested categories
+     * @return immutable distinct names in encounter order
+     * @throws NullPointerException if the collection or a name is null
+     * @throws IllegalArgumentException if a name is blank, too long, or contains a wildcard character
+     */
+    private static List<String> validatedCategoryNames(Collection<String> names) {
+        Objects.requireNonNull(names, "names");
+        LinkedHashSet<String> unique = new LinkedHashSet<>();
+        for (String name : names) unique.add(validateCategoryName(name));
+        return List.copyOf(unique);
+    }
+
+    /**
      * Validates a collection or tag name against repository storage constraints.
      *
      * @param name exact name
@@ -1508,6 +1983,42 @@ public abstract class PointOfInterest {
         Objects.requireNonNull(name, kind + " name");
         if (name.isBlank() || name.length() > 512) {
             throw new IllegalArgumentException("Invalid " + kind + " name");
+        }
+        return name;
+    }
+
+    /**
+     * Validates a tag name and rejects wildcard characters reserved for tag searches.
+     *
+     * @param name exact tag name
+     * @return the unchanged validated name
+     * @throws NullPointerException if {@code name} is null
+     * @throws IllegalArgumentException if the name is blank, too long, or contains a wildcard character
+     */
+    private static String validateTagName(String name) {
+        validateName(name, "tag");
+        for (int index = 0; index < name.length(); index++) {
+            if (TAG_WILDCARD_CHARACTERS.indexOf(name.charAt(index)) >= 0) {
+                throw new IllegalArgumentException("POI tag names cannot contain '*' or '?' wildcard characters");
+            }
+        }
+        return name;
+    }
+
+    /**
+     * Validates a category name and rejects wildcard characters reserved for category searches.
+     *
+     * @param name exact category name
+     * @return the unchanged validated name
+     * @throws NullPointerException if {@code name} is null
+     * @throws IllegalArgumentException if the name is blank, too long, or contains a wildcard character
+     */
+    private static String validateCategoryName(String name) {
+        validateName(name, "category");
+        for (int index = 0; index < name.length(); index++) {
+            if (TAG_WILDCARD_CHARACTERS.indexOf(name.charAt(index)) >= 0) {
+                throw new IllegalArgumentException("POI category names cannot contain '*' or '?' wildcard characters");
+            }
         }
         return name;
     }
@@ -1527,26 +2038,6 @@ public abstract class PointOfInterest {
         if (changed != null) notifyObservers(new ChangeEvent(ChangeType.UPDATE, changed));
     }
 
-    /**
-     * Finds a collection's database identifier or rejects an unknown collection name.
-     *
-     * @param connection active database connection
-     * @param name exact collection name
-     * @return collection identifier
-     * @throws SQLException if the query fails
-     * @throws IllegalArgumentException if the collection does not exist
-     */
-    private static long requireCollectionId(Connection connection, String name) throws SQLException {
-        validateName(name, "collection");
-        try (PreparedStatement statement = connection.prepareStatement(
-                "SELECT collection_id FROM " + COLLECTION_TABLE + " WHERE name = ?")) {
-            statement.setString(1, name);
-            try (ResultSet result = statement.executeQuery()) {
-                if (!result.next()) throw new IllegalArgumentException("Unknown POI collection: " + name);
-                return result.getLong(1);
-            }
-        }
-    }
 
     /**
      * Ensures a tag record exists and returns its database identifier.
@@ -1555,15 +2046,12 @@ public abstract class PointOfInterest {
      * @param name exact tag name
      * @return tag identifier
      * @throws SQLException if the tag cannot be queried or created
+     * @throws IllegalArgumentException if the name is invalid or contains a wildcard character
      */
     private static long ensureTag(Connection connection, String name) throws SQLException {
-        try (PreparedStatement statement = connection.prepareStatement(
-                "SELECT tag_id FROM " + TAG_TABLE + " WHERE name = ?")) {
-            statement.setString(1, name);
-            try (ResultSet result = statement.executeQuery()) {
-                if (result.next()) return result.getLong(1);
-            }
-        }
+        validateTagName(name);
+        List<TagRecord> matches = findTagsIgnoreCase(connection, name);
+        if (!matches.isEmpty()) return matches.getFirst().tagId();
         try (PreparedStatement statement = connection.prepareStatement("INSERT INTO " + TAG_TABLE
                 + " (name) VALUES (?)", Statement.RETURN_GENERATED_KEYS)) {
             statement.setString(1, name);
@@ -1573,6 +2061,147 @@ public abstract class PointOfInterest {
                 return result.getLong(1);
             }
         }
+    }
+
+    /**
+     * Finds an exact catalog row by its stored name.
+     *
+     * @param connection active database connection
+     * @param name exact tag name
+     * @return matching tag or {@code null} if absent
+     * @throws SQLException if the query fails
+     */
+    private static TagRecord findTag(Connection connection, String name) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
+                "SELECT tag_id, name FROM " + TAG_TABLE + " WHERE name = ?")) {
+            statement.setString(1, name);
+            try (ResultSet result = statement.executeQuery()) {
+                return result.next() ? new TagRecord(result.getLong("tag_id"), result.getString("name")) : null;
+            }
+        }
+    }
+
+    /**
+     * Finds catalog rows matching a name without regard to case, ordered by stable database ID.
+     *
+     * @param connection active database connection
+     * @param name name to compare
+     * @return immutable matching tag rows
+     * @throws SQLException if the query fails
+     */
+    private static List<TagRecord> findTagsIgnoreCase(Connection connection, String name) throws SQLException {
+        List<TagRecord> tags = new ArrayList<>();
+        try (PreparedStatement statement = connection.prepareStatement(
+                "SELECT tag_id, name FROM " + TAG_TABLE + " ORDER BY tag_id")) {
+            try (ResultSet result = statement.executeQuery()) {
+                while (result.next()) {
+                    String storedName = result.getString("name");
+                    if (storedName.equalsIgnoreCase(name)) {
+                        tags.add(new TagRecord(result.getLong("tag_id"), storedName));
+                    }
+                }
+            }
+        }
+        return List.copyOf(tags);
+    }
+
+    /**
+     * Finds the POI IDs related to any supplied tag IDs.
+     *
+     * @param connection active database connection
+     * @param tagIds tag record identifiers
+     * @return affected POI identifiers in ascending order
+     * @throws SQLException if the query fails
+     */
+    private static List<Long> selectPoiIdsForTags(Connection connection, List<Long> tagIds) throws SQLException {
+        if (tagIds.isEmpty()) return List.of();
+        String placeholders = String.join(", ", java.util.Collections.nCopies(tagIds.size(), "?"));
+        List<Long> poiIds = new ArrayList<>();
+        try (PreparedStatement statement = connection.prepareStatement("SELECT DISTINCT poi_id FROM "
+                + TAG_MEMBERSHIP_TABLE + " WHERE tag_id IN (" + placeholders + ") ORDER BY poi_id")) {
+            for (int index = 0; index < tagIds.size(); index++) statement.setLong(index + 1, tagIds.get(index));
+            try (ResultSet result = statement.executeQuery()) {
+                while (result.next()) poiIds.add(result.getLong(1));
+            }
+        }
+        return List.copyOf(poiIds);
+    }
+
+    /**
+     * Finds the POI IDs related to any supplied category IDs.
+     *
+     * @param connection active database connection
+     * @param categoryIds category record identifiers
+     * @return affected POI identifiers in ascending order
+     * @throws SQLException if the query fails
+     */
+    private static List<Long> selectPoiIdsForCollections(Connection connection, List<Long> categoryIds)
+            throws SQLException {
+        if (categoryIds.isEmpty()) return List.of();
+        String placeholders = String.join(", ", java.util.Collections.nCopies(categoryIds.size(), "?"));
+        List<Long> poiIds = new ArrayList<>();
+        try (PreparedStatement statement = connection.prepareStatement("SELECT DISTINCT poi_id FROM "
+                + COLLECTION_MEMBERSHIP_TABLE + " WHERE collection_id IN (" + placeholders + ") ORDER BY poi_id")) {
+            for (int index = 0; index < categoryIds.size(); index++) {
+                statement.setLong(index + 1, categoryIds.get(index));
+            }
+            try (ResultSet result = statement.executeQuery()) {
+                while (result.next()) poiIds.add(result.getLong(1));
+            }
+        }
+        return List.copyOf(poiIds);
+    }
+
+    /**
+     * Locks existing POI rows in ascending ID order to serialize updates with concurrent POI deletion.
+     *
+     * @param connection active database connection
+     * @param poiIds candidate POI identifiers
+     * @return identifiers that still exist and are now locked
+     * @throws SQLException if locking fails
+     */
+    private static List<Long> lockPois(Connection connection, List<Long> poiIds) throws SQLException {
+        List<Long> lockedIds = new ArrayList<>();
+        try (PreparedStatement statement = connection.prepareStatement(
+                "SELECT \"id\" FROM " + POI_TABLE + " WHERE \"id\" = ? FOR UPDATE")) {
+            for (long id : poiIds) {
+                statement.setLong(1, id);
+                try (ResultSet result = statement.executeQuery()) {
+                    if (result.next()) lockedIds.add(id);
+                }
+            }
+        }
+        return List.copyOf(lockedIds);
+    }
+
+    /**
+     * Updates and reads each affected POI once after category or tag assignments have been changed.
+     *
+     * @param connection active database connection
+     * @param poiIds affected POI identifiers already locked in the transaction
+     * @return immutable updated POI entries
+     * @throws SQLException if the POIs cannot be updated or loaded
+     */
+    private static List<Entry> updateAffectedPois(Connection connection, List<Long> poiIds) throws SQLException {
+        List<Entry> entries = new ArrayList<>();
+        for (long poiId : poiIds) {
+            updateModifiedAt(connection, poiId);
+            Entry entry = find(connection, poiId);
+            if (entry != null) entries.add(entry);
+        }
+        return List.copyOf(entries);
+    }
+
+    /**
+     * Compares two sets of tag names without regard to case while preserving their exact stored spelling.
+     *
+     * @param first first set of names
+     * @param second second set of names
+     * @return whether the sets contain the same case-insensitive names
+     */
+    private static boolean sameTagNames(Set<String> first, Set<String> second) {
+        return first.stream().allMatch(name -> second.stream().anyMatch(name::equalsIgnoreCase))
+                && second.stream().allMatch(name -> first.stream().anyMatch(name::equalsIgnoreCase));
     }
 
     /**
@@ -2052,6 +2681,64 @@ public abstract class PointOfInterest {
             super(message, cause);
         }
     }
+
+    /**
+     * Legacy OSM identifiers and waypoint XML copied into durable migration staging.
+     *
+     * @param type OSM element type
+     * @param osmId OSM identifier
+     * @param latitude latitude in degrees
+     * @param longitude longitude in degrees
+     * @param waypointXml serialized GPX waypoint document
+     */
+    /**
+     * The committed result of deleting catalog tags.
+     *
+     * @param deletedTagCount number of tag records removed
+     * @param updatedEntries POIs whose tag memberships were removed
+     */
+    private record TagDeletion(int deletedTagCount, List<Entry> updatedEntries) { }
+
+    /**
+     * The committed result of renaming or merging a tag.
+     *
+     * @param renamed whether the exact source tag existed
+     * @param updatedEntries POIs whose tag assignments or visible tag name changed
+     */
+    private record TagRename(boolean renamed, List<Entry> updatedEntries) { }
+
+    /**
+     * A tag catalog row.
+     *
+     * @param tagId database-generated tag identifier
+     * @param name stored tag spelling
+     */
+    private record TagRecord(long tagId, String name) { }
+
+    /**
+     * The committed result of deleting categories.
+     *
+     * @param deletedCategoryCount number of category records removed
+     * @param updatedEntries POIs whose category memberships were removed
+     */
+    private record CategoryDeletion(int deletedCategoryCount, List<Entry> updatedEntries) { }
+
+    /**
+     * The committed result of renaming or merging a category.
+     *
+     * @param renamed whether the exact source category existed
+     * @param updatedEntries POIs whose category assignments or visible category name changed
+     */
+    private record CategoryRename(boolean renamed, List<Entry> updatedEntries) { }
+
+    /**
+     * A collection-backed category catalog row.
+     *
+     * @param collectionId database-generated collection identifier
+     * @param name stored category spelling
+     * @param description optional description retained for collection compatibility
+     */
+    private record CollectionRecord(long collectionId, String name, String description) { }
 
     /**
      * Legacy OSM identifiers and waypoint XML copied into durable migration staging.

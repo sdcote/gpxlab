@@ -56,3 +56,5 @@ References/
 # Our runtime configuration file (changes with every run) #
 ###########################################################
 /.gpxlab
+
+/db/*.db

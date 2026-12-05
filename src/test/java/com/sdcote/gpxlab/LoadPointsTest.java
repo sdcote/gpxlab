@@ -104,6 +104,27 @@ class LoadPointsTest {
         assertTrue(messages.getLast().contains("2 records read; 2 points saved"));
     }
 
+    /** Verifies that category names from settings and GPX extensions reuse existing names case-insensitively. */
+    @Test
+    void importsCategoriesUsingExistingCaseInsensitiveName() throws Exception {
+        PointOfInterest.createCollection("Trail", "Keep this description");
+        Path input = writeGpx("category-case.gpx", """
+                <gpx><wpt lat="1" lon="2"><extensions><WaypointExtension><Categories>
+                <Category>trail</Category></Categories></WaypointExtension></extensions></wpt></gpx>
+                """);
+
+        LoadPoints.Result result = LoadPoints.execute(new Parameters(input, null, null, List.of(), List.of("TRAIL")),
+                (progress, message) -> { });
+
+        Entry entry = PointOfInterest.findAll().getFirst();
+        assertEquals(new LoadPoints.Result(1, 1), result);
+        assertEquals(List.of("Trail"), PointOfInterest.findCategories().stream()
+                .map(PointOfInterest.CollectionInfo::name).toList());
+        assertEquals("Keep this description", PointOfInterest.findCategories().getFirst().description());
+        assertEquals(List.of("Trail"), PointOfInterest.collectionsFor(entry.id()).stream()
+                .map(PointOfInterest.CollectionInfo::name).toList());
+    }
+
     /**
      * Confirms that the parameter symbol overrides every source symbol and that repeated runs insert duplicates.
      *
