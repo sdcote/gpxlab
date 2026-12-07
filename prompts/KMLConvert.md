@@ -101,3 +101,77 @@ Map all remaining `<Placemark>` metadata into standard GPX 1.1 fields:
 3. Run `mvn test` and confirm all tests pass cleanly.
 
 ---
+
+Add a toggle to the "KmlToGpx" task Dialog Box named "Generate Waypoint Frontmatter" that when  it is selected, generates a YAML file (named similar to the "Output GPX file" parameter except for an extension of `.yml`) that contains any `Placemark` data in the KML file. The primary goal is to convert the "Placemark" data into "waypoint" data used in the frontmatter on my Hugo articles that drive Leaflet maps. A critical element to this conversion is to translate image links from KML place marks into waypoint data my Hugo shortcodes can convert to photo waypoints in Leaflet maps and photo galleries. 
+
+Below is an example of Hugo frontmatter intended to support various shortcodes on the site:
+
+The following is an example of waypoints defined in the Frontmatter:
+```yml
+waypoints:
+  - type: "campsite"
+    name: "Ridge Dispersed Site"
+    lat: 39.4785
+    lon: -81.1790
+    note: "Flat space for 2 tents, established fire ring."
+  - type: "campsite"
+    name: "Creekside Tent Pad"
+    lat: 39.4710
+    lon: -81.1860
+    note: "Shaded site near water; room for 1 tent."
+  - type: "poi"
+    name: "Sandstone Overlook"
+    lat: 39.4752
+    lon: -81.1815
+    images:
+      - "photos/sandstone-overlook-1.jpg"
+      - "photos/sandstone-overlook-2.jpg"
+      - "photos/sandstone-overlook-3.jpg"
+    note: "Best views in late afternoon."
+  - type: "water"
+    name: "Spring Crossing (Mile 3.4)"
+    lat: 39.4720
+    lon: -81.1841
+    note: "Reliable flow; filter required."
+  - type: "parking"
+    name: "Trailhead Lot"
+    lat: 39.4612
+    lon: -81.1984
+    note: "Gravel lot for ~10 cars."
+    marker: "custom1"
+ - type: "poi"
+    name: "Wildcat Mine"
+    lat: 39.3752
+    lon: -81.1845
+    marker: "mine"
+    image: "photos/wildcat-mine.jpg"
+    note: "Entrance to the old Wildcat mine."
+ 
+```
+
+An example KML to YAML conversion is below:
+
+```xml
+<Placemark>
+<name>My Photo - 8/19/25, 9:01:58AM</name>
+<description><![CDATA[Location: 39.79506, -83.82863<br>
+Elevation: 987.53 ft<br>
+Time Created: 8/19/25, 9:01:58 AM EDT<br>
+<img src="a34abcffa7ba4397d00b0cffacf28eed.jpg"><br>]]></description>
+<styleUrl>#sh_ylw-pushpin</styleUrl>
+<Point>
+<coordinates>-83.82863,39.79506,301.0</coordinates>
+</Point>
+</Placemark>
+```
+
+Should be converted to the following YAML frontmatter:
+```yaml
+- type: "image"
+    name: "My Photo - 8/19/25, 9:01:58AM"
+    lat: 39.79506
+    lon: -83.82863
+    image: "a34abcffa7ba4397d00b0cffacf28eed.jpg"
+```
+
+This is designed to primarilly support the GaiaGPS iOS application export of KML/KMZ files that contain all photos captures with the app.

@@ -28,6 +28,9 @@ Secrets Management is handled with a custom secrets vault (JVault). The GPXLab U
 ### Configuration
 The launcher reads `.gpxlab` in the working directory and writes it on normal exit. File → Settings edits configuration and applies logging changes immediately. The `Logger` section accepts `categories` (an array or delimiter-separated string); the default categories are INFO, NOTICE, WARN, ERROR and FATAL. `vaultfile` defaults to `gpxlab.vault`; changing it takes effect on the next launch.
 
+### Launcher badges
+Launcher task buttons display scalable SVG badges from `src/main/resources/badges/`. The bundled `default-badge.svg` is used whenever a command does not specify a badge. To customize a command, provide an SVG filename and optionally a JavaFX `Color` when constructing its `LauncherCommand`, for example `new LauncherCommand("Load Points", "Import waypoints", "load-points.svg", Color.STEELBLUE, LoadPoints::display)`. Place `load-points.svg` in the badges resource directory; omitting the color keeps the existing launcher colors, and omitting the badge uses the default graphic.
+
 ### Sanitizer
 Choose **Sanitize GPX**, select a readable file and one or more sanitizers, then click **Execute**. Each file selection suggests a sibling `-sanitized.gpx` output; the output path can be edited. Existing output requires overwrite confirmation. Executed parameters are saved in `.gpxlab` and restored next time; canceling does not save changes. Selecting metadata removal also removes the `creator` attribute; because GPX 1.1 requires that attribute, this output is intentionally not strictly GPX 1.1 compliant. To add a sanitizer, implement `ISanitizer` and register it in `SanitizeGPX`.
 

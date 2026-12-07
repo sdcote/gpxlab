@@ -7,6 +7,7 @@ import javafx.scene.control.Alert;
 import javafx.scene.control.Button;
 import javafx.scene.control.ButtonBar;
 import javafx.scene.control.ButtonType;
+import javafx.scene.control.CheckBox;
 import javafx.scene.control.Dialog;
 import javafx.scene.control.Label;
 import javafx.scene.control.TextField;
@@ -33,13 +34,26 @@ public final class KmlToGpxParametersDialog extends Dialog<KmlToGpxParametersDia
      *
      * @param input chosen KML input path
      * @param output chosen GPX output path
-     * @param overwriteApproved whether an existing output was explicitly approved for replacement
+     * @param generateFrontmatter whether a YAML waypoint file should be generated
+     * @param overwriteGpxApproved whether an existing GPX output was approved for replacement
+     * @param overwriteFrontmatterApproved whether an existing YAML output was approved for replacement
      */
-    public record Parameters(Path input, Path output, boolean overwriteApproved) {
+    public record Parameters(Path input, Path output, boolean generateFrontmatter,
+                            boolean overwriteGpxApproved, boolean overwriteFrontmatterApproved) {
         /** Validates non-null input and output values. */
         public Parameters {
             Objects.requireNonNull(input, "input");
             Objects.requireNonNull(output, "output");
+        }
+
+        /** Retains compatibility for callers using the original input/output/overwrite parameter shape. */
+        public Parameters(Path input, Path output, boolean overwriteApproved) {
+            this(input, output, false, overwriteApproved, false);
+        }
+
+        /** Returns the GPX overwrite authorization under the original accessor name. */
+        public boolean overwriteApproved() {
+            return overwriteGpxApproved;
         }
     }
 
@@ -51,6 +65,19 @@ public final class KmlToGpxParametersDialog extends Dialog<KmlToGpxParametersDia
      * @param initialOutput previous GPX output path, or null to derive it from the input
      */
     public KmlToGpxParametersDialog(Window owner, Path initialInput, Path initialOutput) {
+        this(owner, initialInput, initialOutput, false);
+    }
+
+    /**
+     * Creates a dialog with previously executed paths and the remembered frontmatter preference.
+     *
+     * @param owner owner window, or null for an unowned dialog
+     * @param initialInput previous KML input path, or null
+     * @param initialOutput previous GPX output path, or null to derive it from the input
+     * @param generateFrontmatter previous Generate Waypoint Frontmatter checkbox selection
+     */
+    public KmlToGpxParametersDialog(Window owner, Path initialInput, Path initialOutput,
+                                    boolean generateFrontmatter) {
         if (owner != null) initOwner(owner);
         setTitle("KML to GPX");
         getDialogPane().setStyle("-fx-background-color: #2b2b2b;");
@@ -66,6 +93,9 @@ public final class KmlToGpxParametersDialog extends Dialog<KmlToGpxParametersDia
         outputField.setPromptText("Output GPX file path");
         if (initialOutput != null) outputField.setText(initialOutput.toString());
         else if (initialInput != null) outputField.setText(KmlToGpxTask.suggestedOutput(initialInput).toString());
+        CheckBox frontmatterToggle = new CheckBox("Generate Waypoint Frontmatter");
+        frontmatterToggle.setStyle(LABEL_STYLE);
+        frontmatterToggle.setSelected(generateFrontmatter);
 
         Button browse = new Button("Browse");
         browse.setStyle(BUTTON_STYLE);
@@ -93,17 +123,20 @@ public final class KmlToGpxParametersDialog extends Dialog<KmlToGpxParametersDia
         Label validation = new Label();
         validation.setStyle("-fx-text-fill: #ff8080;");
         validation.setWrapText(true);
-        VBox content = new VBox(10, inputLabel, inputBox, outputLabel, outputField, validation);
+        VBox content = new VBox(10, inputLabel, inputBox, outputLabel, outputField, frontmatterToggle, validation);
         content.setPadding(new Insets(20));
         content.setPrefWidth(500);
         getDialogPane().setContent(content);
 
-        boolean[] overwriteApproved = {false};
+        boolean[] overwriteGpxApproved = {false};
+        boolean[] overwriteFrontmatterApproved = {false};
         getDialogPane().lookupButton(execute).addEventFilter(javafx.event.ActionEvent.ACTION, event -> {
-            overwriteApproved[0] = false;
+            overwriteGpxApproved[0] = false;
+            overwriteFrontmatterApproved[0] = false;
             try {
                 Path input = Path.of(inputField.getText().strip()).toAbsolutePath().normalize();
                 Path output = Path.of(outputField.getText().strip()).toAbsolutePath().normalize();
+                Path frontmatter = KmlToGpxTask.suggestedFrontmatterOutput(output);
                 if (inputField.getText().isBlank() || !Files.isRegularFile(input) || !Files.isReadable(input)) {
                     validation.setText("Choose a readable KML file.");
                     event.consume();
@@ -120,14 +153,28 @@ public final class KmlToGpxParametersDialog extends Dialog<KmlToGpxParametersDia
                         validation.setText("Choose an output file different from the source file.");
                         event.consume();
                     } else if (Files.exists(output)) {
-                        ButtonType overwrite = new ButtonType("Overwrite", ButtonBar.ButtonData.OK_DONE);
-                        Alert confirmation = new Alert(Alert.AlertType.CONFIRMATION,
-                                "The output file already exists. Overwrite it?", overwrite, ButtonType.CANCEL);
-                        confirmation.initOwner(getDialogPane().getScene().getWindow());
-                        confirmation.setTitle("Confirm overwrite");
-                        confirmation.setHeaderText(null);
-                        overwriteApproved[0] = confirmation.showAndWait().orElse(ButtonType.CANCEL) == overwrite;
-                        if (!overwriteApproved[0]) event.consume();
+                        overwriteGpxApproved[0] = confirmOverwrite("The GPX output file already exists. Overwrite it?");
+                        if (!overwriteGpxApproved[0]) event.consume();
+                    }
+                }
+                if (!event.isConsumed() && frontmatterToggle.isSelected()) {
+                    Path parent = frontmatter.getParent();
+                    if (input.equals(frontmatter) || (Files.exists(frontmatter) && Files.isSameFile(input, frontmatter))) {
+                        validation.setText("The waypoint YAML file must be different from the source file.");
+                        event.consume();
+                    } else if (output.equals(frontmatter) ||
+                            (Files.exists(output) && Files.exists(frontmatter) && Files.isSameFile(output, frontmatter))) {
+                        validation.setText("The GPX and waypoint YAML outputs must be different files.");
+                        event.consume();
+                    } else if (parent == null || !Files.isDirectory(parent) || !Files.isWritable(parent) ||
+                            (Files.exists(frontmatter) && (!Files.isRegularFile(frontmatter) ||
+                                    !Files.isWritable(frontmatter)))) {
+                        validation.setText("Choose a writable waypoint YAML file in an existing directory.");
+                        event.consume();
+                    } else if (Files.exists(frontmatter)) {
+                        overwriteFrontmatterApproved[0] = confirmOverwrite(
+                                "The waypoint YAML file already exists. Overwrite it?");
+                        if (!overwriteFrontmatterApproved[0]) event.consume();
                     }
                 }
             } catch (InvalidPathException exception) {
@@ -140,7 +187,23 @@ public final class KmlToGpxParametersDialog extends Dialog<KmlToGpxParametersDia
         });
         setResultConverter(button -> button == execute
                 ? new Parameters(Path.of(inputField.getText().strip()).toAbsolutePath().normalize(),
-                        Path.of(outputField.getText().strip()).toAbsolutePath().normalize(), overwriteApproved[0])
+                        Path.of(outputField.getText().strip()).toAbsolutePath().normalize(),
+                        frontmatterToggle.isSelected(), overwriteGpxApproved[0], overwriteFrontmatterApproved[0])
                 : null);
+    }
+
+    /**
+     * Requests explicit authorization before replacing one existing generated file.
+     *
+     * @param message confirmation message naming the output under review
+     * @return true only when the user confirms the overwrite
+     */
+    private boolean confirmOverwrite(String message) {
+        ButtonType overwrite = new ButtonType("Overwrite", ButtonBar.ButtonData.OK_DONE);
+        Alert confirmation = new Alert(Alert.AlertType.CONFIRMATION, message, overwrite, ButtonType.CANCEL);
+        confirmation.initOwner(getDialogPane().getScene().getWindow());
+        confirmation.setTitle("Confirm overwrite");
+        confirmation.setHeaderText(null);
+        return confirmation.showAndWait().orElse(ButtonType.CANCEL) == overwrite;
     }
 }

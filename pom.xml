@@ -55,6 +55,13 @@
             <version>21.0.2</version>
         </dependency>
 
+        <!-- SVG rendering for launcher badges -->
+        <dependency>
+            <groupId>org.apache.xmlgraphics</groupId>
+            <artifactId>batik-codec</artifactId>
+            <version>1.19</version>
+        </dependency>
+
         <!-- Testing dependencies -->
         <dependency>
             <groupId>org.junit.jupiter</groupId>

@@ -9,15 +9,30 @@ import com.sdcote.gpxlab.ui.PoiCategoryManagerDialog;
 import com.sdcote.gpxlab.ui.PoiTagManagerDialog;
 import javafx.application.Application;
 import javafx.application.Platform;
+import javafx.beans.binding.Bindings;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Scene;
 import javafx.scene.control.*;
+import javafx.scene.image.Image;
+import javafx.scene.image.ImageView;
 import javafx.scene.layout.*;
+import javafx.scene.paint.Color;
 import javafx.stage.Stage;
+import org.apache.batik.transcoder.TranscoderException;
+import org.apache.batik.transcoder.TranscoderInput;
+import org.apache.batik.transcoder.TranscoderOutput;
+import org.apache.batik.transcoder.image.PNGTranscoder;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.URL;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 public class LauncherApp extends Application {
     static final String LOGGER_TAG = "Logger";
@@ -29,7 +44,14 @@ public class LauncherApp extends Application {
     static final String BUTTON_HOVER_STYLE = "-fx-background-color: #4c5052; -fx-text-fill: #ffffff; -fx-font-size: 16px; -fx-padding: 15px; -fx-cursor: hand; -fx-background-radius: 5px;";
     static final String MENU_STYLE = "-fx-base: #3c3f41; -fx-background-color: #3c3f41; -fx-border-color: #4c5052; -fx-border-width: 0 0 1px 0; -fx-font-family: 'Segoe UI', sans-serif; -fx-font-size: 13px;";
     private static final String APP_TITLE = "GPXLab Launcher";
+    private static final String BADGE_DIRECTORY = "/badges/";
+    private static final String DEFAULT_BADGE = "default-badge.svg";
+    private static final float SVG_IMAGE_WIDTH = 64;
+    private static final double BADGE_DISPLAY_SIZE = 32;
+    private static final String DEFAULT_BUTTON_COLOR = "#3c3f41";
+    private static final String HOVER_BUTTON_COLOR = "#4c5052";
     private Stage launcherStage;
+    private final Map<String, Image> badgeCache = new HashMap<>();
     private final List<LauncherCommand> commands = List.of(
             new LauncherCommand("Sanitize GPX", "Remove selected information from a GPX file.", SanitizeGPX::display),
             new LauncherCommand("GPX Simplifier", "Simplify GPX tracks while preserving their centerline.", SimplifyGPX::display),
@@ -208,15 +230,119 @@ public class LauncherApp extends Application {
         return grid;
     }
 
+    /**
+     * Creates a launcher button with its configured badge, tooltip, color, and action. The badge is anchored at the
+     * button's padded left edge, while the label is centered in and truncated to the remaining graphic area.
+     *
+     * @param command the command represented by the button
+     * @return the configured launcher button
+     */
     Button createCommandButton(LauncherCommand command) {
         Button button = new Button(command.name());
         button.setMaxWidth(Double.MAX_VALUE);
-        button.setStyle(BUTTON_STYLE);
+        button.setStyle(buttonStyle(command.color(), false));
+        Image badge = loadBadge(command.badge());
+        if (badge != null) {
+            HBox graphic = new HBox(10);
+            graphic.setAlignment(Pos.CENTER_LEFT);
+            graphic.prefWidthProperty().bind(Bindings.createDoubleBinding(
+                    () -> Math.max(0, button.getWidth() - button.getInsets().getLeft() - button.getInsets().getRight()),
+                    button.widthProperty(), button.insetsProperty()));
+
+            ImageView imageView = new ImageView(badge);
+            imageView.setFitHeight(BADGE_DISPLAY_SIZE);
+            imageView.setPreserveRatio(true);
+            imageView.setSmooth(true);
+
+            Label label = new Label(command.name());
+            label.setAlignment(Pos.CENTER);
+            label.setMinWidth(0);
+            label.setMaxWidth(Double.MAX_VALUE);
+            label.setTextOverrun(OverrunStyle.ELLIPSIS);
+            label.setStyle("-fx-text-fill: #ffffff; -fx-font-size: 16px; -fx-font-weight: bold;");
+            HBox.setHgrow(label, Priority.ALWAYS);
+            graphic.getChildren().addAll(imageView, label);
+
+            button.setGraphic(graphic);
+            button.setContentDisplay(ContentDisplay.GRAPHIC_ONLY);
+        }
         if (StringUtil.isNotBlank(command.description())) button.setTooltip(new Tooltip(command.description()));
-        button.setOnMouseEntered(event -> button.setStyle(BUTTON_HOVER_STYLE));
-        button.setOnMouseExited(event -> button.setStyle(BUTTON_STYLE));
+        button.setOnMouseEntered(event -> button.setStyle(buttonStyle(command.color(), true)));
+        button.setOnMouseExited(event -> button.setStyle(buttonStyle(command.color(), false)));
         button.setOnAction(event -> command.action().run());
         return button;
+    }
+
+    /**
+     * Returns the launcher button style for the given color and interaction state.
+     *
+     * @param color optional button background color
+     * @param hovered whether the pointer is over the button
+     * @return CSS style preserving the launcher's defaults when no custom color is supplied
+     */
+    private String buttonStyle(Color color, boolean hovered) {
+        if (color == null) return hovered ? BUTTON_HOVER_STYLE : BUTTON_STYLE;
+        Color background = hovered ? color.deriveColor(0, 1, 1.2, 1) : color;
+        String defaultStyle = hovered ? BUTTON_HOVER_STYLE : BUTTON_STYLE;
+        String existingColor = hovered ? HOVER_BUTTON_COLOR : DEFAULT_BUTTON_COLOR;
+        return defaultStyle.replace(existingColor, colorAsCss(background));
+    }
+
+    /**
+     * Converts a JavaFX color to an RGB CSS color literal.
+     *
+     * @param color the color to convert
+     * @return the CSS {@code rgb(...)} or {@code rgba(...)} literal
+     */
+    private String colorAsCss(Color color) {
+        String values = Math.round(color.getRed() * 255) + ","
+                + Math.round(color.getGreen() * 255) + ","
+                + Math.round(color.getBlue() * 255);
+        if (color.getOpacity() == 1) return "rgb(" + values + ")";
+        return "rgba(" + values + "," + color.getOpacity() + ")";
+    }
+
+    /**
+     * Loads and caches an SVG badge, falling back to the bundled default on failure.
+     *
+     * @param badgeName optional badge filename
+     * @return the rendered image, or {@code null} if even the default resource cannot be loaded
+     */
+    private Image loadBadge(String badgeName) {
+        String filename = StringUtil.isNotBlank(badgeName) ? badgeName : DEFAULT_BADGE;
+        if (badgeCache.containsKey(filename)) return badgeCache.get(filename);
+        Image badge;
+        try {
+            badge = renderSvgBadge(filename);
+        } catch (IOException | TranscoderException | RuntimeException exception) {
+            Log.error("Could not load launcher badge '" + filename + "'", exception);
+            badge = DEFAULT_BADGE.equals(filename) ? null : loadBadge(DEFAULT_BADGE);
+        }
+        badgeCache.put(filename, badge);
+        return badge;
+    }
+
+    /**
+     * Rasterizes a classpath SVG badge for display in a JavaFX image view.
+     *
+     * @param filename SVG filename in the launcher's badge resource directory
+     * @return the rasterized SVG image
+     * @throws IOException if the resource is missing or its PNG conversion cannot be decoded
+     * @throws TranscoderException if Batik cannot parse or rasterize the SVG
+     */
+    private Image renderSvgBadge(String filename) throws IOException, TranscoderException {
+        URL resource = LauncherApp.class.getResource(BADGE_DIRECTORY + filename);
+        if (resource == null) throw new IOException("Badge resource not found: " + filename);
+        PNGTranscoder transcoder = new PNGTranscoder();
+        transcoder.addTranscodingHint(PNGTranscoder.KEY_WIDTH, SVG_IMAGE_WIDTH);
+        byte[] pngBytes;
+        try (InputStream svgInput = resource.openStream(); ByteArrayOutputStream pngOutput = new ByteArrayOutputStream()) {
+            transcoder.transcode(new TranscoderInput(svgInput), new TranscoderOutput(pngOutput));
+            pngBytes = pngOutput.toByteArray();
+        }
+        Image image = new Image(new ByteArrayInputStream(pngBytes));
+        if (image.isError()) throw new IOException("Could not decode rendered badge: " + filename, image.getException());
+        return image;
     }
 
     @Override

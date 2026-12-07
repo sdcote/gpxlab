@@ -51,6 +51,8 @@ public final class KmlToGpx {
     private static final String ELEMENT_DOCUMENT = "Document";
     private static final String ELEMENT_DESCRIPTION = "description";
     private static final Pattern DATA_WHITESPACE = Pattern.compile("\\s+");
+    private static final List<String> IMAGE_EXTENSIONS = List.of(
+            ".avif", ".gif", ".heic", ".jpeg", ".jpg", ".png", ".tif", ".tiff", ".webp");
 
     /** Progress callback for clients which want to report the number of processed placemarks. */
     private static final BiConsumer<Double, String> NO_PROGRESS = (progress, message) -> { };
@@ -92,9 +94,23 @@ public final class KmlToGpx {
      */
     public static GPX convert(Path input, KmlConversionOptions options, BiConsumer<Double, String> progress)
             throws IOException {
+        return convertWithFrontmatter(input, options, progress).gpx();
+    }
+
+    /**
+     * Converts a KML file to GPX and creates Hugo waypoint frontmatter from valid Point geometries.
+     *
+     * @param input KML file path
+     * @param options conversion policies
+     * @param progress progress callback receiving a fraction in {@code [0,1]} and a message
+     * @return GPX data and serialized frontmatter
+     * @throws IOException if the file cannot be read or contains malformed or unsafe XML
+     */
+    public static ConversionResult convertWithFrontmatter(Path input, KmlConversionOptions options,
+                                                            BiConsumer<Double, String> progress) throws IOException {
         Objects.requireNonNull(input, "input");
         try (InputStream stream = Files.newInputStream(input)) {
-            return convert(stream, options, progress);
+            return convertWithFrontmatter(stream, options, progress);
         }
     }
 
@@ -132,6 +148,21 @@ public final class KmlToGpx {
      */
     public static GPX convert(InputStream input, KmlConversionOptions options,
                               BiConsumer<Double, String> progress) throws IOException {
+        return convertWithFrontmatter(input, options, progress).gpx();
+    }
+
+    /**
+     * Converts KML XML read from an input stream and produces corresponding Hugo waypoint frontmatter.
+     * The caller-owned stream remains open.
+     *
+     * @param input KML XML stream
+     * @param options conversion policies
+     * @param progress progress callback receiving a fraction in {@code [0,1]} and a message
+     * @return GPX data and serialized frontmatter
+     * @throws IOException if the XML is malformed or unsafe
+     */
+    public static ConversionResult convertWithFrontmatter(InputStream input, KmlConversionOptions options,
+                                                           BiConsumer<Double, String> progress) throws IOException {
         Objects.requireNonNull(input, "input");
         return convertDocument(parse(new InputSource(input)), options, progress);
     }
@@ -170,6 +201,44 @@ public final class KmlToGpx {
      */
     public static GPX convert(String input, KmlConversionOptions options,
                               BiConsumer<Double, String> progress) throws IOException {
+        return convertWithFrontmatter(input, options, progress).gpx();
+    }
+
+    /**
+     * Converts KML XML text to GPX and Hugo waypoint frontmatter using default conversion policies.
+     *
+     * @param input KML XML text
+     * @return GPX data and serialized frontmatter
+     * @throws IOException if the XML is malformed or unsafe
+     */
+    public static ConversionResult convertWithFrontmatter(String input) throws IOException {
+        return convertWithFrontmatter(input, KmlConversionOptions.defaults(), NO_PROGRESS);
+    }
+
+    /**
+     * Converts KML XML text to GPX and Hugo waypoint frontmatter.
+     *
+     * @param input KML XML text
+     * @param options conversion policies
+     * @return GPX data and serialized frontmatter
+     * @throws IOException if the XML is malformed or unsafe
+     */
+    public static ConversionResult convertWithFrontmatter(String input, KmlConversionOptions options)
+            throws IOException {
+        return convertWithFrontmatter(input, options, NO_PROGRESS);
+    }
+
+    /**
+     * Converts KML XML text to GPX and Hugo waypoint frontmatter with progress reporting.
+     *
+     * @param input KML XML text
+     * @param options conversion policies
+     * @param progress progress callback receiving a fraction in {@code [0,1]} and a message
+     * @return GPX data and serialized frontmatter
+     * @throws IOException if the XML is malformed or unsafe
+     */
+    public static ConversionResult convertWithFrontmatter(String input, KmlConversionOptions options,
+                                                           BiConsumer<Double, String> progress) throws IOException {
         Objects.requireNonNull(input, "input");
         return convertDocument(parse(new InputSource(new StringReader(input))), options, progress);
     }
@@ -285,8 +354,8 @@ public final class KmlToGpx {
      * @param progress callback receiving a fraction and activity message
      * @return converted GPX data
      */
-    private static GPX convertDocument(Document document, KmlConversionOptions options,
-                                       BiConsumer<Double, String> progress) {
+    private static ConversionResult convertDocument(Document document, KmlConversionOptions options,
+                                                    BiConsumer<Double, String> progress) {
         Objects.requireNonNull(options, "options");
         Objects.requireNonNull(progress, "progress");
         org.w3c.dom.Element root = document.getDocumentElement();
@@ -302,6 +371,7 @@ public final class KmlToGpx {
 
         GPX.Builder gpx = GPX.builder().creator(CREATOR);
         List<Coordinate> emitted = new ArrayList<>();
+        List<WaypointFrontmatter> frontmatterWaypoints = new ArrayList<>();
         org.w3c.dom.Element metadataSource = findMetadataContainer(root);
         if (metadataSource != null) gpx.metadata(buildMetadata(metadataSource));
 
@@ -311,7 +381,7 @@ public final class KmlToGpx {
             progress.accept(0.1 + (0.8 * i / Math.max(1, placemarks.size())),
                     "Converting placemark " + (i + 1) + "/" + placemarks.size() +
                             (label == null ? "" : ": " + label));
-            processPlacemark(entry, styleUrls, options, gpx, emitted);
+            processPlacemark(entry, styleUrls, options, gpx, emitted, frontmatterWaypoints);
             progress.accept(0.1 + (0.8 * (i + 1) / Math.max(1, placemarks.size())),
                     "Processed placemark " + (i + 1) + "/" + placemarks.size());
         }
@@ -330,7 +400,7 @@ public final class KmlToGpx {
         progress.accept(1.0, "Conversion complete: " + pointCount + " point(s), " +
                 gpx.wayPoints().size() + " waypoint(s), " + gpx.routes().size() + " route(s), " +
                 gpx.tracks().size() + " track(s)");
-        return gpx.build();
+        return new ConversionResult(gpx.build(), waypointFrontmatter(frontmatterWaypoints));
     }
 
     /**
@@ -412,14 +482,15 @@ public final class KmlToGpx {
      */
     private static void processPlacemark(Placemark placemark, Map<String, String> styles,
                                          KmlConversionOptions options, GPX.Builder gpx,
-                                         List<Coordinate> emitted) {
+                                         List<Coordinate> emitted, List<WaypointFrontmatter> frontmatterWaypoints) {
         org.w3c.dom.Element source = placemark.element();
         PlacemarkData data = placemarkData(source, placemark.folders(), styles, options);
         List<TrackSegment> trackSegments = new ArrayList<>();
         List<List<WayPoint>> routePoints = new ArrayList<>();
         List<WayPoint> points = new ArrayList<>();
         for (org.w3c.dom.Element geometry : geometryChildren(source)) {
-            collectGeometry(geometry, data, options, points, routePoints, trackSegments, emitted);
+            collectGeometry(geometry, data, options, points, routePoints, trackSegments, emitted,
+                    frontmatterWaypoints);
         }
         points.forEach(gpx::addWayPoint);
         for (List<WayPoint> route : routePoints) {
@@ -438,14 +509,17 @@ public final class KmlToGpx {
      * @param routes output route point lists
      * @param tracks output track segments
      * @param emitted coordinates contributing to metadata bounds
+     * @param frontmatterWaypoints output Hugo waypoint entries
      */
     private static void collectGeometry(org.w3c.dom.Element geometry, PlacemarkData data, KmlConversionOptions options,
                                         List<WayPoint> points, List<List<WayPoint>> routes,
-                                        List<TrackSegment> tracks, List<Coordinate> emitted) {
+                                        List<TrackSegment> tracks, List<Coordinate> emitted,
+                                        List<WaypointFrontmatter> frontmatterWaypoints) {
         switch (localName(geometry)) {
             case "MultiGeometry" -> {
                 for (org.w3c.dom.Element child : childElements(geometry)) {
-                    if (isGeometry(child)) collectGeometry(child, data, options, points, routes, tracks, emitted);
+                    if (isGeometry(child)) collectGeometry(child, data, options, points, routes, tracks, emitted,
+                            frontmatterWaypoints);
                 }
             }
             case "Point" -> {
@@ -460,6 +534,8 @@ public final class KmlToGpx {
                     data.links().forEach(waypoint::addLink);
                     points.add(waypoint.build());
                     emitted.add(coordinate);
+                    frontmatterWaypoints.add(new WaypointFrontmatter(coordinate, data.name(),
+                            combineNote(data.description(), data.comment()), data.images()));
                 }
             }
             case "LineString" -> {
@@ -482,7 +558,7 @@ public final class KmlToGpx {
             }
             case "MultiTrack" -> {
                 for (org.w3c.dom.Element track : descendantsDirect(geometry, "Track")) {
-                    collectGeometry(track, data, options, points, routes, tracks, emitted);
+                    collectGeometry(track, data, options, points, routes, tracks, emitted, frontmatterWaypoints);
                 }
             }
             case "Polygon" -> collectPolygon(geometry, data, options, routes, tracks, emitted);
@@ -661,14 +737,17 @@ public final class KmlToGpx {
         String structured = structuredLines(extra);
         String comment = snippet == null ? structured : cleanText(snippet);
         if (snippet != null && structured != null) {
-            description = description.text().isBlank() ? new HtmlDescription(structured, description.links())
-                    : new HtmlDescription(description.text() + "\n" + structured, description.links());
+            description = description.text().isBlank()
+                    ? new HtmlDescription(structured, description.links(), description.images())
+                    : new HtmlDescription(description.text() + "\n" + structured, description.links(),
+                            description.images());
         }
         String type = folders.isEmpty() ? null : String.join(" / ", folders);
         String styleUrl = text(source, "styleUrl").orElse(null);
         String symbol = styleUrl == null ? null : styles.get(normalizeStyleReference(styleUrl));
         return new PlacemarkData(name, description.text().isBlank() ? null : description.text(), comment,
-                type, symbol, parseTime(source).orElse(null), List.copyOf(links), List.copyOf(folders),
+                type, symbol, parseTime(source).orElse(null), List.copyOf(links), description.images(),
+                List.copyOf(folders),
                 lineTypeHint(source));
     }
 
@@ -719,6 +798,98 @@ public final class KmlToGpx {
         List<String> lines = new ArrayList<>();
         values.forEach((key, value) -> lines.add(key + ": " + value));
         return lines.isEmpty() ? null : String.join("\n", lines);
+    }
+
+    /**
+     * Combines the readable description and snippet/structured comment for a frontmatter note.
+     *
+     * @param description plain text derived from the KML description
+     * @param comment KML snippet or structured comment
+     * @return combined note, or null when both values are empty
+     */
+    private static String combineNote(String description, String comment) {
+        if (description == null || description.isBlank()) return comment;
+        if (comment == null || comment.isBlank()) return description;
+        return description.equals(comment) ? description : description + "\n" + comment;
+    }
+
+    /**
+     * Serializes converted Point placemarks as a valid YAML sequence for Hugo frontmatter.
+     *
+     * @param waypoints converted KML Point placemarks
+     * @return YAML mapping containing the waypoints sequence
+     */
+    private static String waypointFrontmatter(List<WaypointFrontmatter> waypoints) {
+        if (waypoints.isEmpty()) return "waypoints: []\n";
+        StringBuilder yaml = new StringBuilder("waypoints:\n");
+        for (WaypointFrontmatter waypoint : waypoints) {
+            yaml.append("  - type: ").append(yamlQuote(waypoint.images().isEmpty() ? "poi" : "image")).append('\n');
+            if (waypoint.name() != null && !waypoint.name().isBlank()) {
+                yaml.append("    name: ").append(yamlQuote(waypoint.name())).append('\n');
+            }
+            yaml.append("    lat: ").append(Double.toString(waypoint.coordinate().latitude())).append('\n');
+            yaml.append("    lon: ").append(Double.toString(waypoint.coordinate().longitude())).append('\n');
+            if (waypoint.images().size() == 1) {
+                yaml.append("    image: ").append(yamlQuote(waypoint.images().getFirst())).append('\n');
+            } else if (!waypoint.images().isEmpty()) {
+                yaml.append("    images:\n");
+                for (String image : waypoint.images()) {
+                    yaml.append("      - ").append(yamlQuote(image)).append('\n');
+                }
+            }
+            if (waypoint.note() != null && !waypoint.note().isBlank()) {
+                yaml.append("    note: ").append(yamlQuote(waypoint.note())).append('\n');
+            }
+        }
+        return yaml.toString();
+    }
+
+    /**
+     * Encodes a YAML double-quoted string, escaping quotes, backslashes, and control characters.
+     *
+     * @param value plain string value
+     * @return safely quoted YAML scalar
+     */
+    private static String yamlQuote(String value) {
+        StringBuilder quoted = new StringBuilder(value.length() + 2).append('"');
+        for (int i = 0; i < value.length(); i++) {
+            char character = value.charAt(i);
+            switch (character) {
+                case '"' -> quoted.append("\\\"");
+                case '\\' -> quoted.append("\\\\");
+                case '\0' -> quoted.append("\\0");
+                case '\b' -> quoted.append("\\b");
+                case '\t' -> quoted.append("\\t");
+                case '\n' -> quoted.append("\\n");
+                case '\u000B' -> quoted.append("\\v");
+                case '\f' -> quoted.append("\\f");
+                case '\r' -> quoted.append("\\r");
+                case '\u001B' -> quoted.append("\\e");
+                default -> {
+                    if (character < 0x20 || character == 0x7f) {
+                        quoted.append("\\u");
+                        appendHex4(quoted, character);
+                    } else {
+                        quoted.append(character);
+                    }
+                }
+            }
+        }
+        return quoted.append('"').toString();
+    }
+
+    /**
+     * Appends a four-digit uppercase hexadecimal scalar value.
+     *
+     * @param output YAML output buffer
+     * @param value character value to encode
+     */
+    private static void appendHex4(StringBuilder output, char value) {
+        final char[] hexadecimal = "0123456789ABCDEF".toCharArray();
+        output.append(hexadecimal[(value >>> 12) & 0xF]);
+        output.append(hexadecimal[(value >>> 8) & 0xF]);
+        output.append(hexadecimal[(value >>> 4) & 0xF]);
+        output.append(hexadecimal[value & 0xF]);
     }
 
     /**
@@ -797,14 +968,67 @@ public final class KmlToGpx {
     private static HtmlDescription parseDescription(String html) {
         org.jsoup.nodes.Document document = Jsoup.parseBodyFragment(html == null ? "" : html);
         List<Link> links = new ArrayList<>();
+        List<String> images = new ArrayList<>();
+        for (Element image : document.select("img[src]")) {
+            addImageReference(images, elementReference(image, "src"), true);
+        }
         for (Element anchor : document.select("a[href]")) {
-            String href = anchor.absUrl("href");
-            if (href.isBlank()) href = anchor.attr("href").strip();
+            String href = elementReference(anchor, "href");
             addLink(links, href, cleanText(anchor.text()));
+            addImageReference(images, href, false);
         }
         StringBuilder text = new StringBuilder();
         appendReadable(document.body(), text);
-        return new HtmlDescription(cleanDescriptionText(text.toString()), List.copyOf(links));
+        return new HtmlDescription(cleanDescriptionText(text.toString()), List.copyOf(links), List.copyOf(images));
+    }
+
+    /**
+     * Resolves a Jsoup URL attribute when absolute and otherwise returns its original relative reference.
+     *
+     * @param element element containing a URL attribute
+     * @param attribute URL attribute name
+     * @return stripped reference, or an empty string when absent
+     */
+    private static String elementReference(Element element, String attribute) {
+        String absolute = element.absUrl(attribute).strip();
+        return absolute.isEmpty() ? element.attr(attribute).strip() : absolute;
+    }
+
+    /**
+     * Adds one safe image reference, optionally requiring an image filename extension.
+     *
+     * @param images ordered image reference collection
+     * @param reference candidate URL or relative path
+     * @param imageElement whether the reference came from an {@code img} element
+     */
+    private static void addImageReference(List<String> images, String reference, boolean imageElement) {
+        if (reference == null || reference.isBlank()) return;
+        String cleanReference = reference.strip();
+        int colon = cleanReference.indexOf(':');
+        int slash = cleanReference.indexOf('/');
+        if (colon >= 0 && (slash < 0 || colon < slash)) {
+            String scheme = cleanReference.substring(0, colon).toLowerCase(Locale.ROOT);
+            if (colon != 1 && !List.of("http", "https", "file", "content").contains(scheme)) return;
+        }
+        if (!imageElement && !isImageLink(cleanReference)) return;
+        if (!images.contains(cleanReference)) images.add(cleanReference);
+    }
+
+    /**
+     * Determines whether an anchor target has a recognized image extension before any query or fragment.
+     *
+     * @param reference candidate href
+     * @return true when the URL path appears to name an image file
+     */
+    private static boolean isImageLink(String reference) {
+        String lower = reference.toLowerCase(Locale.ROOT);
+        int suffix = lower.length();
+        int query = lower.indexOf('?');
+        int fragment = lower.indexOf('#');
+        if (query >= 0) suffix = Math.min(suffix, query);
+        if (fragment >= 0) suffix = Math.min(suffix, fragment);
+        String path = lower.substring(0, suffix);
+        return IMAGE_EXTENSIONS.stream().anyMatch(path::endsWith);
     }
 
     /**
@@ -1315,12 +1539,29 @@ public final class KmlToGpx {
 
     /** Parsed values inherited by all geometries from one Placemark. */
     private record PlacemarkData(String name, String description, String comment, String type, String symbol,
-                                 Instant time, List<Link> links, List<String> folders,
+                                 Instant time, List<Link> links, List<String> images, List<String> folders,
                                  KmlConversionOptions.LineStringPolicy lineTypeHint) { }
 
     /** Validated KML coordinate with optional elevation. */
     private record Coordinate(double latitude, double longitude, Double elevation) { }
 
-    /** Plain description text and extracted hyperlinks. */
-    private record HtmlDescription(String text, List<Link> links) { }
+    /** Plain description text, extracted hyperlinks, and referenced images. */
+    private record HtmlDescription(String text, List<Link> links, List<String> images) { }
+
+    /** Validated Point placemark fields destined for Hugo frontmatter. */
+    private record WaypointFrontmatter(Coordinate coordinate, String name, String note, List<String> images) {
+        /** Retains image order while preventing later mutation by description parsing. */
+        private WaypointFrontmatter {
+            images = List.copyOf(images);
+        }
+    }
+
+    /** Converted GPX output and YAML frontmatter representation for the same KML input. */
+    public record ConversionResult(GPX gpx, String frontmatter) {
+        /** Ensures both conversion products are present. */
+        public ConversionResult {
+            Objects.requireNonNull(gpx, "gpx");
+            Objects.requireNonNull(frontmatter, "frontmatter");
+        }
+    }
 }

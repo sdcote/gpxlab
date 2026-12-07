@@ -7,6 +7,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileAlreadyExistsException;
@@ -284,5 +285,133 @@ class KmlToGpxTest {
         KmlToGpxTask.saveSettings(config, new KmlToGpxTask.Settings(null, null));
         assertNull(KmlToGpxTask.loadSettings(config).input());
         assertNull(KmlToGpxTask.loadSettings(config).output());
+    }
+
+    /** Checks Hugo waypoint YAML generation, image collection, notes, escaping, and invalid-point skipping. */
+    @Test
+    void createsWaypointFrontmatterFromPlacemarkPoints() throws Exception {
+        String kml = """
+                <kml><Document>
+                  <Placemark>
+                    <name>Photo &quot;Café&quot;</name>
+                    <description><![CDATA[Location: ridge<br><img src="first photo.jpg"><br>
+                      <a href="photos/second.png">second photo</a><br>Best at dusk.]]></description>
+                    <MultiGeometry>
+                      <Point><coordinates>-83.82863,39.79506,301</coordinates></Point>
+                      <Point><coordinates>-84.0,39.5</coordinates></Point>
+                    </MultiGeometry>
+                  </Placemark>
+                  <Placemark><name>Portrait</name><description><![CDATA[<img src="portrait.jpg">]]></description>
+                    <Point><coordinates>-83.7,39.6</coordinates></Point></Placemark>
+                  <Placemark><name>Camp</name><description>Quiet campsite</description>
+                    <Point><coordinates>-83.6,39.7</coordinates></Point></Placemark>
+                  <Placemark><name>Broken</name><Point><coordinates>181,91</coordinates></Point></Placemark>
+                  <Placemark><name>Line only</name><LineString><coordinates>1,2 3,4</coordinates></LineString></Placemark>
+                </Document></kml>
+                """;
+
+        KmlToGpx.ConversionResult result = KmlToGpx.convertWithFrontmatter(kml);
+
+        assertEquals(4, result.gpx().getWayPoints().size());
+        assertTrue(result.frontmatter().startsWith("waypoints:\n  - type: \"image\""), result.frontmatter());
+        assertTrue(result.frontmatter().contains("name: \"Photo \\\"Café\\\"\""), result.frontmatter());
+        assertTrue(result.frontmatter().contains("lat: 39.79506\n    lon: -83.82863"), result.frontmatter());
+        assertTrue(result.frontmatter().contains("- \"first photo.jpg\"\n      - \"photos/second.png\""), result.frontmatter());
+        assertTrue(result.frontmatter().contains("note: \"Location: ridge\\nsecond photo\\nBest at dusk.\""),
+                result.frontmatter());
+        assertTrue(result.frontmatter().contains("type: \"poi\""), result.frontmatter());
+        assertTrue(result.frontmatter().contains("lat: 39.5\n    lon: -84.0"), result.frontmatter());
+        assertTrue(result.frontmatter().contains("name: \"Portrait\"\n    lat: 39.6\n    lon: -83.7\n" +
+                "    image: \"portrait.jpg\""), result.frontmatter());
+        assertTrue(result.frontmatter().contains("name: \"Camp\"\n    lat: 39.7\n    lon: -83.6\n" +
+                "    note: \"Quiet campsite\""), result.frontmatter());
+        assertFalse(result.frontmatter().contains("Broken"), result.frontmatter());
+        assertFalse(result.frontmatter().contains("Line only"), result.frontmatter());
+    }
+
+    /** Checks that YAML is explicit and parseable as an empty sequence when no valid Point exists. */
+    @Test
+    void emitsEmptyWaypointSequenceWithoutValidPoints() throws Exception {
+        String kml = "<kml><Document><Placemark><Point><coordinates>181,91</coordinates></Point></Placemark>" +
+                "<Placemark><LineString><coordinates>1,2 3,4</coordinates></LineString></Placemark></Document></kml>";
+
+        assertEquals("waypoints: []\n", KmlToGpx.convertWithFrontmatter(kml).frontmatter());
+    }
+
+    /** Checks YAML output path generation and persisted toggle state alongside the existing paths. */
+    @Test
+    void persistsFrontmatterPreferenceAndSuggestsYamlOutput(@TempDir Path directory) {
+        Config config = new Config();
+        Path input = directory.resolve("trip.kml");
+        Path output = directory.resolve("trip.gpx");
+        assertEquals(directory.resolve("trip.yml"), KmlToGpxTask.suggestedFrontmatterOutput(output));
+        KmlToGpxTask.saveSettings(config, new KmlToGpxTask.Settings(input, output, true));
+
+        assertEquals(new KmlToGpxTask.Settings(input, output, true), KmlToGpxTask.loadSettings(config));
+    }
+
+    /** Checks that task execution stages and publishes GPX plus optional YAML, independently guarding overwrite. */
+    @Test
+    void executesWithOptionalFrontmatterAndProtectsYamlDestination(@TempDir Path directory) throws Exception {
+        Path input = directory.resolve("trip.kml");
+        Path output = directory.resolve("trip.gpx");
+        Path frontmatter = directory.resolve("trip.yml");
+        Files.writeString(input, "<kml><Document><Placemark><name>Camp</name>" +
+                "<Point><coordinates>-81.1,39.4</coordinates></Point></Placemark></Document></kml>");
+        Files.writeString(frontmatter, "keep existing YAML");
+
+        assertThrows(FileAlreadyExistsException.class, () -> KmlToGpxTask.execute(input, output, true,
+                false, false, KmlConversionOptions.defaults(), (progress, message) -> { }));
+        assertFalse(Files.exists(output));
+        assertEquals("keep existing YAML", Files.readString(frontmatter));
+
+        KmlToGpxTask.ExecutionResult result = KmlToGpxTask.execute(input, output, true,
+                false, true, KmlConversionOptions.defaults(), (progress, message) -> { });
+        assertEquals(output, result.gpxOutput());
+        assertEquals(frontmatter, result.frontmatterOutput());
+        assertEquals(1, GPX.Reader.DEFAULT.read(output).getWayPoints().size());
+        assertTrue(Files.readString(frontmatter).contains("name: \"Camp\""));
+    }
+
+    /** Checks independent overwrite approvals, cancellation cleanup, successful replacement, and source alias safety. */
+    @Test
+    void stagesAndPublishesBothOutputsSafely(@TempDir Path directory) throws Exception {
+        Path input = directory.resolve("trip.kml");
+        Path output = directory.resolve("trip.gpx");
+        Path frontmatter = directory.resolve("trip.yml");
+        Files.writeString(input, "<kml><Document><Placemark><name>Camp</name>" +
+                "<Point><coordinates>-81.1,39.4</coordinates></Point></Placemark></Document></kml>");
+        Files.writeString(output, "keep existing GPX");
+        Files.writeString(frontmatter, "keep existing YAML");
+
+        assertThrows(FileAlreadyExistsException.class, () -> KmlToGpxTask.execute(input, output, true,
+                false, true, KmlConversionOptions.defaults(), (progress, message) -> { }));
+        assertThrows(FileAlreadyExistsException.class, () -> KmlToGpxTask.execute(input, output, true,
+                true, false, KmlConversionOptions.defaults(), (progress, message) -> { }));
+        assertEquals("keep existing GPX", Files.readString(output));
+        assertEquals("keep existing YAML", Files.readString(frontmatter));
+
+        assertThrows(CancellationException.class, () -> KmlToGpxTask.execute(input, output, true,
+                true, true, KmlConversionOptions.defaults(), (progress, message) -> {
+                    if (message.startsWith("Writing")) throw new CancellationException();
+                }));
+        assertEquals("keep existing GPX", Files.readString(output));
+        assertEquals("keep existing YAML", Files.readString(frontmatter));
+
+        KmlToGpxTask.execute(input, output, true, true, true, KmlConversionOptions.defaults(),
+                (progress, message) -> { });
+        assertEquals(1, GPX.Reader.DEFAULT.read(output).getWayPoints().size());
+        assertTrue(Files.readString(frontmatter).contains("name: \"Camp\""));
+
+        Path aliasedInput = directory.resolve("alias.yml");
+        Path aliasGpx = directory.resolve("alias.gpx");
+        Files.writeString(aliasedInput, "<kml><Document/></kml>");
+        assertThrows(IOException.class, () -> KmlToGpxTask.execute(aliasedInput, aliasGpx, true,
+                false, false, KmlConversionOptions.defaults(), (progress, message) -> { }));
+        assertEquals("<kml><Document/></kml>", Files.readString(aliasedInput));
+        assertFalse(Files.exists(aliasGpx));
+        try (var files = Files.list(directory)) {
+            assertEquals(4, files.count());
+        }
     }
 }
