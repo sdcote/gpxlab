@@ -3,17 +3,26 @@ package com.sdcote.gpxlab;
 import coyote.commons.cfg.Config;
 import coyote.commons.log.Log;
 import javafx.application.Platform;
+import javafx.css.PseudoClass;
 import javafx.geometry.Bounds;
 import javafx.geometry.Pos;
+import javafx.scene.Node;
 import javafx.scene.Scene;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
 import javafx.scene.control.OverrunStyle;
+import javafx.scene.control.ScrollPane;
+import javafx.scene.control.Tab;
+import javafx.scene.control.TabPane;
 import javafx.scene.control.Tooltip;
 import javafx.scene.image.ImageView;
+import javafx.scene.layout.BorderPane;
+import javafx.scene.layout.GridPane;
 import javafx.scene.layout.HBox;
+import javafx.scene.layout.Region;
 import javafx.scene.layout.VBox;
 import javafx.scene.paint.Color;
+import javafx.stage.Stage;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -46,6 +55,212 @@ class LauncherAppTest {
                 return null;
             });
         }
+    }
+
+    /** Verifies launcher tasks are grouped on the requested ordered, non-closable tabs. */
+    @Test
+    void startDisplaysTasksOnOrderedCategoryTabs() throws Exception {
+        LauncherApp app = new LauncherApp();
+        Stage stage = onFxThread(() -> {
+            Stage launcher = new Stage();
+            app.start(launcher);
+            return launcher;
+        });
+        try {
+            TabPane tabs = onFxThread(() -> (TabPane) ((VBox) ((BorderPane) stage.getScene().getRoot()).getCenter())
+                    .getChildren().get(1));
+
+            assertEquals(List.of("GPX Functions", "POI Management", "Miscellaneous"),
+                    tabs.getTabs().stream().map(Tab::getText).toList());
+            assertTrue(tabs.getTabs().stream().allMatch(tab -> !tab.isClosable()));
+            assertEquals(List.of(
+                            "Tools for cleaning, simplifying, and converting GPX files.",
+                            "Tools for adding, importing, searching, and deduplicating points of interest.",
+                            "Tools for managing POI categories and tags."),
+                    tabs.getTabs().stream().map(tab -> tab.getTooltip().getText()).toList());
+            assertEquals(List.of("Sanitize GPX", "GPX Simplifier", "KML to GPX"), buttonNames(tabs.getTabs().get(0)));
+            assertEquals(List.of("Add POIs", "Load Points", "Get Points", "Dedup Points"),
+                    buttonNames(tabs.getTabs().get(1)));
+            assertEquals(List.of("Manage Categories", "Manage POI Tags"), buttonNames(tabs.getTabs().get(2)));
+        } finally {
+            onFxThread(() -> {
+                stage.close();
+                return null;
+            });
+        }
+    }
+
+    /** Verifies launcher tab headers keep the dark palette for selected, unselected, and hovered states. */
+    @Test
+    void tabsUseDarkThemeForDefaultSelectedAndHoveredStates() throws Exception {
+        Stage stage = onFxThread(() -> {
+            Stage launcher = new Stage();
+            launcher.setScene(new Scene(new LauncherApp().createTaskTabs(), 600, 400));
+            launcher.show();
+            launcher.getScene().getRoot().applyCss();
+            launcher.getScene().getRoot().layout();
+            return launcher;
+        });
+        try {
+            onFxThread(() -> {
+                TabPane tabs = (TabPane) stage.getScene().getRoot();
+                Node selectedTab = tabHeader(tabs, "GPX Functions");
+                Node unselectedTab = tabHeader(tabs, "POI Management");
+                Label selectedLabel = (Label) selectedTab.lookup(".tab-label");
+                Label unselectedLabel = (Label) unselectedTab.lookup(".tab-label");
+
+                assertEquals(Color.web("#2b2b2b"), tabBackground(selectedTab));
+                assertEquals(Color.WHITE, selectedLabel.getTextFill());
+                assertEquals(Color.web("#383b3d"), tabBackground(unselectedTab));
+                assertEquals(Color.web("#cccccc"), unselectedLabel.getTextFill());
+
+                unselectedTab.pseudoClassStateChanged(PseudoClass.getPseudoClass("hover"), true);
+                tabs.applyCss();
+                assertEquals(Color.web("#484b4d"), tabBackground(unselectedTab));
+                assertEquals(Color.WHITE, unselectedLabel.getTextFill());
+
+                tabs.getSelectionModel().select(1);
+                tabs.applyCss();
+                assertEquals(Color.web("#383b3d"), tabBackground(selectedTab));
+                assertEquals(Color.web("#cccccc"), selectedLabel.getTextFill());
+                assertEquals(Color.web("#2b2b2b"), tabBackground(unselectedTab));
+                assertEquals(Color.WHITE, unselectedLabel.getTextFill());
+                return null;
+            });
+        } finally {
+            onFxThread(() -> {
+                stage.close();
+                return null;
+            });
+        }
+    }
+
+    /** Verifies each tab has the same rendered gap above its first button row as between button rows. */
+    @Test
+    void firstButtonRowHasSameSpacingFromTabsAsBetweenRows() throws Exception {
+        Stage stage = onFxThread(() -> {
+            Stage launcher = new Stage();
+            launcher.setScene(new Scene(new LauncherApp().createTaskTabs(), 800, 600));
+            launcher.show();
+            launcher.getScene().getRoot().applyCss();
+            launcher.getScene().getRoot().layout();
+            return launcher;
+        });
+        try {
+            onFxThread(() -> {
+                TabPane tabs = (TabPane) stage.getScene().getRoot();
+                Node headerArea = tabs.lookup(".tab-header-area");
+                Double rowGap = null;
+                for (Tab tab : tabs.getTabs()) {
+                    tabs.getSelectionModel().select(tab);
+                    stage.getScene().getRoot().applyCss();
+                    stage.getScene().getRoot().layout();
+
+                    GridPane grid = (GridPane) ((ScrollPane) tab.getContent()).getContent();
+                    List<Button> buttons = grid.getChildren().stream().map(Button.class::cast).toList();
+                    Bounds headerBounds = headerArea.localToScene(headerArea.getBoundsInLocal());
+                    Bounds firstButtonBounds = buttons.getFirst().localToScene(buttons.getFirst().getBoundsInLocal());
+                    double tabToButtonGap = firstButtonBounds.getMinY() - headerBounds.getMaxY();
+
+                    Button secondRowButton = buttons.stream()
+                            .filter(button -> Integer.valueOf(1).equals(GridPane.getRowIndex(button)))
+                            .findFirst().orElse(null);
+                    if (secondRowButton != null) {
+                        Bounds secondButtonBounds = secondRowButton.localToScene(secondRowButton.getBoundsInLocal());
+                        double renderedRowGap = secondButtonBounds.getMinY() - firstButtonBounds.getMaxY();
+                        if (rowGap == null) rowGap = renderedRowGap;
+                        else assertEquals(rowGap, renderedRowGap, 0.5, tab.getText());
+                    }
+                    assertNotNull(rowGap, "Expected a row gap before the single-row tab");
+                    assertEquals(rowGap, tabToButtonGap, 0.5, tab.getText());
+                }
+                return null;
+            });
+        } finally {
+            onFxThread(() -> {
+                stage.close();
+                return null;
+            });
+        }
+    }
+
+    /** Verifies a command can be added to a later category and runs from its selected tab. */
+    @Test
+    void addedCommandAppearsOnItsSpecifiedTabAndRemainsActionable() throws Exception {
+        AtomicBoolean called = new AtomicBoolean();
+        LauncherApp app = new LauncherApp();
+        onFxThread(() -> {
+            app.setTabTooltip("  Custom Tasks ", "  Custom category tooltip  ");
+            app.addCommand("Custom Tasks", new LauncherCommand("Custom task", "Custom tooltip", () -> called.set(true)));
+            app.addCommand("Unannotated Tasks", new LauncherCommand("Unannotated task", () -> {}));
+            return null;
+        });
+        TabPane tabs = onFxThread(app::createTaskTabs);
+        Tab customTab = tabs.getTabs().getLast();
+
+        assertEquals("Unannotated Tasks", customTab.getText());
+        Tab describedTab = tabs.getTabs().get(tabs.getTabs().size() - 2);
+        assertEquals("Custom Tasks", describedTab.getText());
+        assertEquals("Custom category tooltip", onFxThread(() -> describedTab.getTooltip().getText()));
+        assertNull(onFxThread(customTab::getTooltip));
+        assertEquals(List.of("Custom task"), buttonNames(describedTab));
+        assertEquals(List.of("Unannotated task"), buttonNames(customTab));
+        onFxThread(() -> {
+            app.setTabTooltip("Custom Tasks", " ");
+            return null;
+        });
+        TabPane clearedTabs = onFxThread(app::createTaskTabs);
+        assertNull(onFxThread(() -> clearedTabs.getTabs().get(clearedTabs.getTabs().size() - 2).getTooltip()));
+
+        onFxThread(() -> {
+            tabs.getSelectionModel().select(describedTab);
+            ((Button) ((GridPane) ((ScrollPane) describedTab.getContent()).getContent()).getChildren().getFirst()).fire();
+            return null;
+        });
+
+        assertSame(describedTab, onFxThread(() -> tabs.getSelectionModel().getSelectedItem()));
+        assertTrue(called.get());
+    }
+
+    /** Verifies tab tooltip configuration rejects missing titles and accepts clearing an optional description. */
+    @Test
+    void setTabTooltipRejectsInvalidTitles() {
+        LauncherApp app = new LauncherApp();
+
+        assertThrows(IllegalArgumentException.class, () -> app.setTabTooltip(null, "description"));
+        assertThrows(IllegalArgumentException.class, () -> app.setTabTooltip("  ", "description"));
+        assertDoesNotThrow(() -> app.setTabTooltip("Custom Tasks", null));
+    }
+
+    /** Verifies command registration rejects missing tab names and commands. */
+    @Test
+    void addCommandRejectsInvalidRegistration() {
+        LauncherApp app = new LauncherApp();
+        LauncherCommand command = new LauncherCommand("Valid command", () -> {});
+
+        assertThrows(IllegalArgumentException.class, () -> app.addCommand(null, command));
+        assertThrows(IllegalArgumentException.class, () -> app.addCommand("  ", command));
+        assertThrows(IllegalArgumentException.class, () -> app.addCommand("Custom Tasks", null));
+        assertEquals(9, app.commands().size());
+    }
+
+    /** Returns the command button names displayed in a launcher tab. */
+    private static List<String> buttonNames(Tab tab) {
+        Node content = tab.getContent();
+        return ((GridPane) ((ScrollPane) content).getContent())
+                .getChildren().stream().map(node -> ((Button) node).getText()).toList();
+    }
+
+    /** Returns the tab header node with the given title. */
+    private static Node tabHeader(TabPane tabs, String title) {
+        return tabs.lookupAll(".tab").stream()
+                .filter(node -> ((Label) node.lookup(".tab-label")).getText().equals(title))
+                .findFirst().orElseThrow();
+    }
+
+    /** Returns the solid background fill applied to a tab header node. */
+    private static Color tabBackground(Node tabHeader) {
+        return (Color) ((Region) tabHeader).getBackground().getFills().getFirst().getFill();
     }
 
     /** Verifies the tag manager is available as a launcher command. */

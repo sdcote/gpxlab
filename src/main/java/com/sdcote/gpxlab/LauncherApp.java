@@ -31,6 +31,7 @@ import java.io.InputStream;
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -44,6 +45,13 @@ public class LauncherApp extends Application {
     static final String BUTTON_HOVER_STYLE = "-fx-background-color: #4c5052; -fx-text-fill: #ffffff; -fx-font-size: 16px; -fx-padding: 15px; -fx-cursor: hand; -fx-background-radius: 5px;";
     static final String MENU_STYLE = "-fx-base: #3c3f41; -fx-background-color: #3c3f41; -fx-border-color: #4c5052; -fx-border-width: 0 0 1px 0; -fx-font-family: 'Segoe UI', sans-serif; -fx-font-size: 13px;";
     private static final String APP_TITLE = "GPXLab Launcher";
+    private static final String GPX_FUNCTIONS_TAB = "GPX Functions";
+    private static final String POI_MANAGEMENT_TAB = "POI Management";
+    private static final String MISC_TAB = "Miscellaneous";
+    private static final String GPX_FUNCTIONS_TOOLTIP = "Tools for cleaning, simplifying, and converting GPX files.";
+    private static final String POI_MANAGEMENT_TOOLTIP = "Tools for adding, importing, searching, and deduplicating points of interest.";
+    private static final String MISC_TOOLTIP = "Tools for managing POI categories and tags.";
+    private static final String SCROLL_PANE_STYLE = "-fx-background: #2b2b2b; -fx-background-color: #2b2b2b;";
     private static final String BADGE_DIRECTORY = "/badges/";
     private static final String DEFAULT_BADGE = "default-badge.svg";
     private static final float SVG_IMAGE_WIDTH = 64;
@@ -52,30 +60,107 @@ public class LauncherApp extends Application {
     private static final String HOVER_BUTTON_COLOR = "#4c5052";
     private Stage launcherStage;
     private final Map<String, Image> badgeCache = new HashMap<>();
-    private final List<LauncherCommand> commands = List.of(
-            new LauncherCommand("Sanitize GPX", "Remove selected information from a GPX file.", SanitizeGPX::display),
-            new LauncherCommand("GPX Simplifier", "Simplify GPX tracks while preserving their centerline.", SimplifyGPX::display),
-            new LauncherCommand("KML to GPX", "Convert KML files to standard GPX 1.1.", KmlToGpxTask::display),
-            new LauncherCommand("Add POIs", "Add points of interest near GPX tracks.", AddPois::display),
-            new LauncherCommand("Load Points", "Import GPX waypoints into the points repository.", LoadPoints::display),
-            new LauncherCommand("Get Points", "Search and export points from the repository.", GetPoints::display),
-            new LauncherCommand("Dedup Points", "Find and merge duplicate repository points.", DedupPoints::display),
-            new LauncherCommand("Manage Categories", "Search, add, rename, and delete POI categories.",
-                    () -> PoiCategoryManagerDialog.show(launcherStage)),
-            new LauncherCommand("Manage POI Tags", "Search, add, and delete tags in the POI repository.",
-                    () -> PoiTagManagerDialog.show(launcherStage)));
+    private final Map<String, List<LauncherCommand>> commandsByTab = new LinkedHashMap<>();
+    private final Map<String, String> tabTooltips = new HashMap<>();
+    private final List<LauncherCommand> commands = new ArrayList<>();
+
+    /** Creates the launcher and registers its built-in commands under their task categories. */
+    public LauncherApp() {
+        addCommand(GPX_FUNCTIONS_TAB,
+                new LauncherCommand("Sanitize GPX", "Remove selected information from a GPX file.", SanitizeGPX::display));
+        addCommand(GPX_FUNCTIONS_TAB,
+                new LauncherCommand("GPX Simplifier", "Simplify GPX tracks while preserving their centerline.", SimplifyGPX::display));
+        addCommand(GPX_FUNCTIONS_TAB,
+                new LauncherCommand("KML to GPX", "Convert KML files to standard GPX 1.1.", KmlToGpxTask::display));
+        addCommand(POI_MANAGEMENT_TAB,
+                new LauncherCommand("Add POIs", "Add points of interest near GPX tracks.", AddPois::display));
+        addCommand(POI_MANAGEMENT_TAB,
+                new LauncherCommand("Load Points", "Import GPX waypoints into the points repository.", LoadPoints::display));
+        addCommand(POI_MANAGEMENT_TAB,
+                new LauncherCommand("Get Points", "Search and export points from the repository.", GetPoints::display));
+        addCommand(POI_MANAGEMENT_TAB,
+                new LauncherCommand("Dedup Points", "Find and merge duplicate repository points.", DedupPoints::display));
+        addCommand(MISC_TAB,
+                new LauncherCommand("Manage Categories", "Search, add, rename, and delete POI categories.",
+                        () -> PoiCategoryManagerDialog.show(launcherStage)));
+        addCommand(MISC_TAB,
+                new LauncherCommand("Manage POI Tags", "Search, add, and delete tags in the POI repository.",
+                        () -> PoiTagManagerDialog.show(launcherStage)));
+        setTabTooltip(GPX_FUNCTIONS_TAB, GPX_FUNCTIONS_TOOLTIP);
+        setTabTooltip(POI_MANAGEMENT_TAB, POI_MANAGEMENT_TOOLTIP);
+        setTabTooltip(MISC_TAB, MISC_TOOLTIP);
+    }
 
     public static void main(String[] args) {
         launch(args);
     }
 
     /**
-     * Returns the immutable set of launcher commands.
+     * Returns an immutable snapshot of the launcher commands.
      *
      * @return configured commands in display order
      */
     List<LauncherCommand> commands() {
-        return commands;
+        return List.copyOf(commands);
+    }
+
+    /**
+     * Registers a command on the tab named by {@code tabTitle}, creating that tab at the end of the tab order
+     * when it does not already exist.
+     *
+     * @param tabTitle the non-blank title of the tab that will contain the command
+     * @param command the command to add to that tab
+     * @throws IllegalArgumentException if the tab title is null or blank, or the command is null
+     */
+    void addCommand(String tabTitle, LauncherCommand command) {
+        if (StringUtil.isBlank(tabTitle)) throw new IllegalArgumentException("Tab title cannot be null or blank");
+        if (command == null) throw new IllegalArgumentException("Command cannot be null");
+        String normalizedTabTitle = tabTitle.trim();
+        commandsByTab.computeIfAbsent(normalizedTabTitle, ignored -> new ArrayList<>()).add(command);
+        commands.add(command);
+    }
+
+    /**
+     * Sets the optional hover description for a launcher tab, or clears it when the description is null or blank.
+     * The tab title is trimmed so it matches the title normalization used when commands are registered.
+     *
+     * @param tabTitle the non-blank title of the tab to describe
+     * @param description optional tooltip text; null or blank removes any existing description
+     * @throws IllegalArgumentException if the tab title is null or blank
+     */
+    void setTabTooltip(String tabTitle, String description) {
+        if (StringUtil.isBlank(tabTitle)) throw new IllegalArgumentException("Tab title cannot be null or blank");
+        String normalizedTabTitle = tabTitle.trim();
+        if (StringUtil.isBlank(description)) {
+            tabTooltips.remove(normalizedTabTitle);
+        } else {
+            tabTooltips.put(normalizedTabTitle, description.trim());
+        }
+    }
+
+    /**
+     * Creates the ordered launcher tabs and places each tab's commands in a scrollable button grid.
+     *
+     * @return a non-closable tab pane containing all registered command categories
+     */
+    TabPane createTaskTabs() {
+        TabPane tabs = new TabPane();
+        tabs.getStyleClass().add("launcher-tabs");
+        tabs.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
+        tabs.setStyle(ROOT_STYLE);
+        ErrorDialog.applyDarkTabStyles(tabs, null);
+        commandsByTab.forEach((tabTitle, tabCommands) -> {
+            Tab tab = new Tab(tabTitle);
+            tab.setClosable(false);
+            String tooltipText = tabTooltips.get(tabTitle);
+            if (StringUtil.isNotBlank(tooltipText)) tab.setTooltip(new Tooltip(tooltipText));
+            ScrollPane panel = new ScrollPane(createButtonGrid(tabCommands));
+            panel.setFitToWidth(true);
+            panel.setStyle(SCROLL_PANE_STYLE);
+            tab.setContent(panel);
+            tabs.getTabs().add(tab);
+        });
+        return tabs;
     }
 
     @Override
@@ -172,10 +257,13 @@ public class LauncherApp extends Application {
         VBox content = new VBox(15);
         content.setPadding(new Insets(30));
         content.setAlignment(Pos.TOP_CENTER);
+        content.setFillWidth(true);
         Label title = new Label(APP_TITLE);
         title.setStyle(LABEL_STYLE);
         VBox.setMargin(title, new Insets(0, 0, 20, 0));
-        content.getChildren().addAll(title, createButtonGrid(commands));
+        TabPane tabs = createTaskTabs();
+        VBox.setVgrow(tabs, Priority.ALWAYS);
+        content.getChildren().addAll(title, tabs);
         root.setCenter(content);
         stage.setTitle(APP_TITLE);
         stage.setScene(new Scene(root, 600, 700));

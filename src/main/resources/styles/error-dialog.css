@@ -1,0 +1,55 @@
+.tab-pane {
+    -fx-background-color: #2b2b2b;
+    -fx-tab-min-width: 90px;
+}
+.tab-pane > .tab-header-area {
+    -fx-background-color: #2b2b2b;
+    -fx-padding: 0 0 2 0;
+}
+.tab-pane > .tab-header-area > .tab-header-background {
+    -fx-background-color: #2b2b2b;
+}
+.tab-pane > .tab-header-area > .headers-region > .tab {
+    -fx-background-color: #383b3d;
+    -fx-background-insets: 0;
+    -fx-background-radius: 4 4 0 0;
+    -fx-border-color: #4c5052;
+    -fx-border-width: 1 1 0 1;
+    -fx-border-radius: 4 4 0 0;
+    -fx-padding: 6 16 6 16;
+    -fx-cursor: hand;
+}
+.tab-pane > .tab-header-area > .headers-region > .tab .tab-label {
+    -fx-text-fill: #cccccc;
+    -fx-font-family: 'Segoe UI', sans-serif;
+    -fx-font-size: 12px;
+    -fx-font-weight: normal;
+}
+.tab-pane > .tab-header-area > .headers-region > .tab:hover {
+    -fx-background-color: #484b4d;
+}
+.tab-pane > .tab-header-area > .headers-region > .tab:hover .tab-label {
+    -fx-text-fill: #ffffff;
+}
+.tab-pane > .tab-header-area > .headers-region > .tab:selected {
+    -fx-background-color: #2b2b2b;
+    -fx-border-color: #d9534f #4c5052 #2b2b2b #4c5052;
+    -fx-border-width: 2 1 1 1;
+}
+.tab-pane > .tab-header-area > .headers-region > .tab:selected .tab-label {
+    -fx-text-fill: #ffffff;
+    -fx-font-weight: bold;
+}
+.tab-pane > .tab-content-area {
+    -fx-background-color: #2b2b2b;
+    -fx-border-color: #4c5052;
+    -fx-border-width: 1 0 0 0;
+    -fx-padding: 4 0 0 0;
+}
+.launcher-tabs > .tab-content-area {
+    -fx-padding: 13 0 0 0;
+}
+.tab-pane:focused > .tab-header-area > .headers-region > .tab:selected .focus-indicator {
+    -fx-border-style: none;
+    -fx-border-width: 0;
+}
