@@ -1,5 +1,6 @@
 package com.sdcote.gpxlab.data;
 
+import com.sdcote.gpxlab.DedupPointsService;
 import com.sdcote.gpxlab.poi.BoundingBox;
 import com.sdcote.gpxlab.poi.Poi;
 import com.zaxxer.hikari.HikariConfig;
@@ -354,7 +355,7 @@ public abstract class PointOfInterest {
                 "SELECT " + ENTRY_COLUMNS + " FROM " + POI_TABLE + " ORDER BY \"id\"", statement -> { }));
     }
 
-    static List<Entry> findAll(Runnable rowRead) {
+    public static List<Entry> findAll(Runnable rowRead) {
         return executeRead("list POIs", connection -> {
             List<Entry> entries = new ArrayList<>();
             try (PreparedStatement statement = connection.prepareStatement(
@@ -1212,7 +1213,7 @@ public abstract class PointOfInterest {
     }
 
     /** Atomically combines selected duplicates, preserving the survivor's identity and creation time. */
-    static Entry mergeDuplicates(long survivorId, Collection<Long> duplicateIds) {
+    public static Entry mergeDuplicates(long survivorId, Collection<Long> duplicateIds) {
         validateId(survivorId);
         Objects.requireNonNull(duplicateIds, "duplicateIds");
         Set<Long> ids = new LinkedHashSet<>();

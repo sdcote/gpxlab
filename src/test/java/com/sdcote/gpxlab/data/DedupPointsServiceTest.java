@@ -1,5 +1,6 @@
 package com.sdcote.gpxlab.data;
 
+import com.sdcote.gpxlab.DedupPointsService;
 import io.jenetics.jpx.WayPoint;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;

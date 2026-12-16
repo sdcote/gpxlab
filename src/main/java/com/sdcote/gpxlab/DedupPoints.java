@@ -2,7 +2,6 @@ package com.sdcote.gpxlab;
 
 import com.sdcote.gpxlab.data.PointOfInterest.Entry;
 import com.sdcote.gpxlab.data.PointOfInterest;
-import com.sdcote.gpxlab.data.DedupPointsService;
 import com.sdcote.gpxlab.ui.DedupPointsParametersDialog;
 import com.sdcote.gpxlab.ui.DedupPointsParametersDialog.Mode;
 import com.sdcote.gpxlab.ui.DedupPointsReviewDialog;

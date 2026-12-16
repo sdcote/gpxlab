@@ -1,4 +1,6 @@
-package com.sdcote.gpxlab.data;
+package com.sdcote.gpxlab;
+
+import com.sdcote.gpxlab.data.PointOfInterest;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -22,7 +24,7 @@ public final class DedupPointsService {
                 waypoint.getName().orElse(null));
     }
 
-    static boolean samePoint(PointOfInterest.Entry first, PointOfInterest.Entry second) {
+    public static boolean samePoint(PointOfInterest.Entry first, PointOfInterest.Entry second) {
         return key(first).equals(key(second));
     }
 
