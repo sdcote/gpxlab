@@ -10,6 +10,7 @@
     html, body, #map { width: 100%; height: 100%; margin: 0; padding: 0; box-sizing: border-box; }
     html, body { overflow: hidden; }
     #error { padding: 1em; }
+    .recenter-control { width: 34px; height: 34px; background: white; border: 0; cursor: pointer; font-size: 22px; }
   </style>
 </head>
 <body>
@@ -22,6 +23,22 @@
     L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
       maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
     }).addTo(map);
+    var recenterControl = L.control({position: 'topleft'});
+    recenterControl.onAdd = function () {
+      var container = L.DomUtil.create('div', 'leaflet-bar');
+      var button = L.DomUtil.create('button', 'recenter-control', container);
+      button.type = 'button';
+      button.title = 'Recenter on point';
+      button.setAttribute('aria-label', 'Recenter on point');
+      button.textContent = '◎';
+      L.DomEvent.disableClickPropagation(container);
+      L.DomEvent.disableScrollPropagation(container);
+      L.DomEvent.on(button, 'click', function () {
+        if (marker) map.panTo(marker.getLatLng(), {animate: false});
+      });
+      return container;
+    };
+    recenterControl.addTo(map);
   } catch (e) {
     document.getElementById('map').innerHTML = '<div id="error">Map unavailable. Check your internet connection.</div>';
   }

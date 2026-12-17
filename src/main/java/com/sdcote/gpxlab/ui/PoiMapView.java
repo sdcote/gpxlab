@@ -6,6 +6,8 @@ import coyote.commons.log.Log;
 import javafx.application.Platform;
 import javafx.concurrent.Worker;
 import javafx.scene.Scene;
+import javafx.scene.input.KeyCode;
+import javafx.scene.input.KeyEvent;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.web.WebView;
 import javafx.stage.Stage;
@@ -119,6 +121,12 @@ public final class PoiMapView {
         web = new WebView();
         web.setMaxSize(Double.MAX_VALUE, Double.MAX_VALUE);
         stage.setScene(new Scene(new BorderPane(web), 520, 400));
+        stage.getScene().addEventFilter(KeyEvent.KEY_PRESSED, event -> {
+            if (event.getCode() == KeyCode.ESCAPE) {
+                stage.close();
+                event.consume();
+            }
+        });
         stage.setOnHidden(event -> { stage = null; web = null; ready = false; resizePending = false; });
         WebView view = web;
         view.widthProperty().addListener((observable, oldSize, newSize) -> scheduleResize(view));

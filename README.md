@@ -59,6 +59,8 @@ The popup adds the `javafx-web` dependency and loads Leaflet 1.9.4 from unpkg an
 
 To verify map layout, open a POI using **View** and check that tiles fill the window on all sides. Resize it larger and smaller, including on a HiDPI display, and check for blank areas or tile seams while zooming and panning. Open another POI in the same window and, when available, repeat with a GPX or GeoJSON overlay: the marker and overlay should both remain visible. Close and reopen the window and repeat the initial-size check.
 
+Use the target button below the zoom controls to recenter on the current POI without changing zoom. To verify, zoom and pan away, press the button, then repeat after switching POIs and with an overlay displayed.
+
 ### Bounding box picker
 `com.sdcote.gpxlab.ui.BoundingBoxPicker` is an embeddable JavaFX control that exposes the selected `com.sdcote.gpxlab.poi.BoundingBox` (`south`, `west`, `north`, `east`) as an observable property. Add the picker to a layout and observe its property on the JavaFX application thread:
 
