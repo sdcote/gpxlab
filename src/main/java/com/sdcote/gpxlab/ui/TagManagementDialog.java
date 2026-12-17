@@ -31,7 +31,10 @@ public final class TagManagementDialog extends Dialog<Void> {
     private final List<Long> poiIds;
     private final Map<String, CheckBox> tags = new LinkedHashMap<>();
     private final Set<String> changed = new LinkedHashSet<>();
-    private final VBox tagList = new VBox(6);
+    private final VBox appliedTagList = new VBox(6);
+    private final VBox unappliedTagList = new VBox(6);
+    private final VBox mixedTagList = new VBox(6);
+    private final VBox mixedSection = new VBox(6);
     private final Label status = new Label();
     private final TextField search = new TextField();
 
@@ -76,18 +79,39 @@ public final class TagManagementDialog extends Dialog<Void> {
         Label instructions = new Label(poiIds.size() == 1 ? "Select tags to assign to this point."
                 : "Mixed tags are shown with a dash. Select or clear a tag to change all selected points.");
         instructions.setWrapText(true);
+        Label appliedHeading = new Label("Applied tags");
+        appliedTagList.setId("applied-tag-list");
+        ScrollPane appliedScroll = new ScrollPane(appliedTagList);
+        appliedScroll.setFitToWidth(true);
+        appliedScroll.setPrefViewportHeight(140);
+        appliedScroll.setAccessibleText("Applied tags");
+
+        Label mixedHeading = new Label("Partially applied tags");
+        ScrollPane mixedScroll = new ScrollPane(mixedTagList);
+        mixedTagList.setId("mixed-tag-list");
+        mixedScroll.setFitToWidth(true);
+        mixedScroll.setPrefViewportHeight(100);
+        mixedScroll.setAccessibleText("Partially applied tags");
+        mixedSection.getChildren().addAll(mixedHeading, mixedScroll);
+        mixedSection.setVisible(false);
+        mixedSection.setManaged(false);
+
         search.setPromptText("Filter tags");
         search.setAccessibleText("Filter tags");
+        search.setId("tag-search");
         search.textProperty().addListener((observable, oldValue, newValue) -> filterTags());
-        ScrollPane scroll = new ScrollPane(tagList);
-        scroll.setFitToWidth(true);
-        scroll.setPrefViewportHeight(260);
-        scroll.setAccessibleText("Available tags");
-        VBox.setVgrow(scroll, Priority.ALWAYS);
+        Label unappliedHeading = new Label("Unapplied tags");
+        unappliedTagList.setId("unapplied-tag-list");
+        ScrollPane unappliedScroll = new ScrollPane(unappliedTagList);
+        unappliedScroll.setFitToWidth(true);
+        unappliedScroll.setPrefViewportHeight(260);
+        unappliedScroll.setAccessibleText("Unapplied tags");
+        VBox.setVgrow(unappliedScroll, Priority.ALWAYS);
 
         TextField name = new TextField();
         name.setPromptText("New tag name");
         name.setAccessibleText("New tag name");
+        name.setId("new-tag-name");
         Label nameLabel = new Label("New tag:");
         nameLabel.setLabelFor(name);
         Button create = new Button("Add Tag");
@@ -105,16 +129,19 @@ public final class TagManagementDialog extends Dialog<Void> {
             changed.add(value);
             name.clear();
             search.clear();
+            filterTags();
             status.setText("Tag staged. Select Apply or Done to save.");
         });
         name.setOnAction(event -> create.fire());
         HBox newTag = new HBox(8, nameLabel, name, create);
         HBox.setHgrow(name, Priority.ALWAYS);
         status.setWrapText(true);
-        VBox content = new VBox(10, heading, point, instructions, search, scroll, newTag, status);
+        VBox content = new VBox(10, heading, point, appliedHeading, appliedScroll, mixedSection, instructions,
+                search, unappliedHeading, unappliedScroll, newTag, status);
         content.setPadding(new Insets(16));
         content.setPrefWidth(420);
         getDialogPane().setContent(content);
+        filterTags();
 
         ButtonType apply = new ButtonType("Apply", ButtonBar.ButtonData.APPLY);
         ButtonType done = new ButtonType("Done", ButtonBar.ButtonData.OK_DONE);
@@ -128,34 +155,60 @@ public final class TagManagementDialog extends Dialog<Void> {
         });
     }
 
+    /** Creates the checkbox for a tag and initializes its membership for the selected points.
+     *
+     * @param name the tag name to add
+     * @param count the number of selected points currently assigned the tag
+     */
     private void addTag(String name, int count) {
         CheckBox checkBox = new CheckBox(name);
         checkBox.setSelected(count == poiIds.size());
         checkBox.setIndeterminate(count > 0 && count < poiIds.size());
-        checkBox.setOnAction(event -> changed.add(name));
+        checkBox.setOnAction(event -> {
+            checkBox.setIndeterminate(false);
+            changed.add(name);
+            filterTags();
+        });
         tags.put(name, checkBox);
-        tagList.getChildren().add(checkBox);
-        boolean visible = name.toLowerCase(java.util.Locale.ROOT)
-                .contains(search.getText().strip().toLowerCase(java.util.Locale.ROOT));
-        checkBox.setVisible(visible);
-        checkBox.setManaged(visible);
     }
 
+    /** Rebuilds the tag lists from staged checkbox state, filtering only unapplied tags. */
     private void filterTags() {
         String query = search.getText().strip().toLowerCase(java.util.Locale.ROOT);
+        appliedTagList.getChildren().clear();
+        unappliedTagList.getChildren().clear();
+        mixedTagList.getChildren().clear();
         tags.forEach((name, box) -> {
-            boolean visible = name.toLowerCase(java.util.Locale.ROOT).contains(query);
-            box.setVisible(visible);
-            box.setManaged(visible);
+            if (box.isIndeterminate()) {
+                box.setVisible(true);
+                box.setManaged(true);
+                mixedTagList.getChildren().add(box);
+            } else if (box.isSelected()) {
+                box.setVisible(true);
+                box.setManaged(true);
+                appliedTagList.getChildren().add(box);
+            } else {
+                boolean visible = name.toLowerCase(java.util.Locale.ROOT).contains(query);
+                box.setVisible(visible);
+                box.setManaged(visible);
+                if (visible) unappliedTagList.getChildren().add(box);
+            }
         });
+        boolean hasMixedTags = !mixedTagList.getChildren().isEmpty();
+        mixedSection.setVisible(hasMixedTags);
+        mixedSection.setManaged(hasMixedTags);
     }
 
+    /** Persists staged tag changes and retains them in the dialog if the repository rejects the update.
+     *
+     * @return {@code true} when the staged changes were saved, or {@code false} when saving failed
+     */
     private boolean save() {
         List<String> selected = new ArrayList<>();
         List<String> removed = new ArrayList<>();
         tags.forEach((name, checkBox) -> {
             if (changed.contains(name)) {
-                if (checkBox.isSelected()) selected.add(name);
+                if (checkBox.isSelected() && !checkBox.isIndeterminate()) selected.add(name);
                 else removed.add(name);
             }
         });

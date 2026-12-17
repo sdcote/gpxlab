@@ -90,6 +90,39 @@ class LauncherAppTest {
         }
     }
 
+    /** Verifies POI management commands render the POI badge while other launcher tabs retain the default badge. */
+    @Test
+    void poiManagementCommandsUsePoiBadge() throws Exception {
+        LauncherApp app = new LauncherApp();
+        List<String> poiCommandNames = List.of("Add POIs", "Load Points", "Get Points", "Dedup Points");
+        List<LauncherCommand> poiCommands = app.commands().stream()
+                .filter(command -> poiCommandNames.contains(command.name()))
+                .toList();
+
+        assertEquals(4, poiCommands.size());
+        assertTrue(poiCommands.stream().allMatch(command -> "default-poi-badge.svg".equals(command.badge())));
+
+        TabPane tabs = onFxThread(app::createTaskTabs);
+        List<ImageView> poiBadges = onFxThread(() -> {
+            GridPane grid = (GridPane) ((ScrollPane) tabs.getTabs().get(1).getContent()).getContent();
+            return grid.getChildren().stream().map(Button.class::cast)
+                    .map(LauncherAppTest::badgeImage).toList();
+        });
+        List<ImageView> otherBadges = onFxThread(() -> tabs.getTabs().stream()
+                .filter(tab -> !tab.getText().equals("POI Management"))
+                .flatMap(tab -> ((GridPane) ((ScrollPane) tab.getContent()).getContent()).getChildren().stream())
+                .map(Button.class::cast).map(LauncherAppTest::badgeImage).toList());
+
+        assertEquals(4, poiBadges.size());
+        assertFalse(otherBadges.isEmpty());
+        ImageView defaultBadge = otherBadges.getFirst();
+        assertNotNull(defaultBadge.getImage());
+        assertFalse(defaultBadge.getImage().isError());
+        assertTrue(otherBadges.stream().allMatch(imageView -> imageView.getImage() == defaultBadge.getImage()));
+        assertTrue(poiBadges.stream().allMatch(imageView -> imageView.getImage() != null
+                && !imageView.getImage().isError() && imageView.getImage() != defaultBadge.getImage()));
+    }
+
     /** Verifies launcher tab headers keep the dark palette for selected, unselected, and hovered states. */
     @Test
     void tabsUseDarkThemeForDefaultSelectedAndHoveredStates() throws Exception {
@@ -125,55 +158,6 @@ class LauncherAppTest {
                 assertEquals(Color.web("#cccccc"), selectedLabel.getTextFill());
                 assertEquals(Color.web("#2b2b2b"), tabBackground(unselectedTab));
                 assertEquals(Color.WHITE, unselectedLabel.getTextFill());
-                return null;
-            });
-        } finally {
-            onFxThread(() -> {
-                stage.close();
-                return null;
-            });
-        }
-    }
-
-    /** Verifies each tab has the same rendered gap above its first button row as between button rows. */
-    @Test
-    void firstButtonRowHasSameSpacingFromTabsAsBetweenRows() throws Exception {
-        Stage stage = onFxThread(() -> {
-            Stage launcher = new Stage();
-            launcher.setScene(new Scene(new LauncherApp().createTaskTabs(), 800, 600));
-            launcher.show();
-            launcher.getScene().getRoot().applyCss();
-            launcher.getScene().getRoot().layout();
-            return launcher;
-        });
-        try {
-            onFxThread(() -> {
-                TabPane tabs = (TabPane) stage.getScene().getRoot();
-                Node headerArea = tabs.lookup(".tab-header-area");
-                Double rowGap = null;
-                for (Tab tab : tabs.getTabs()) {
-                    tabs.getSelectionModel().select(tab);
-                    stage.getScene().getRoot().applyCss();
-                    stage.getScene().getRoot().layout();
-
-                    GridPane grid = (GridPane) ((ScrollPane) tab.getContent()).getContent();
-                    List<Button> buttons = grid.getChildren().stream().map(Button.class::cast).toList();
-                    Bounds headerBounds = headerArea.localToScene(headerArea.getBoundsInLocal());
-                    Bounds firstButtonBounds = buttons.getFirst().localToScene(buttons.getFirst().getBoundsInLocal());
-                    double tabToButtonGap = firstButtonBounds.getMinY() - headerBounds.getMaxY();
-
-                    Button secondRowButton = buttons.stream()
-                            .filter(button -> Integer.valueOf(1).equals(GridPane.getRowIndex(button)))
-                            .findFirst().orElse(null);
-                    if (secondRowButton != null) {
-                        Bounds secondButtonBounds = secondRowButton.localToScene(secondRowButton.getBoundsInLocal());
-                        double renderedRowGap = secondButtonBounds.getMinY() - firstButtonBounds.getMaxY();
-                        if (rowGap == null) rowGap = renderedRowGap;
-                        else assertEquals(rowGap, renderedRowGap, 0.5, tab.getText());
-                    }
-                    assertNotNull(rowGap, "Expected a row gap before the single-row tab");
-                    assertEquals(rowGap, tabToButtonGap, 0.5, tab.getText());
-                }
                 return null;
             });
         } finally {

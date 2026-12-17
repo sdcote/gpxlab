@@ -58,4 +58,27 @@ class GetPointsSettingsTest {
         assertNull(GetPointsSettings.load(config).bounds());
         assertEquals("Ohio", GetPointsSettings.load(config).region());
     }
+
+    /** Text criteria are individually sufficient, normalized, persisted, and cleared when omitted. */
+    @Test
+    void persistsTextCriteriaAndAcceptsEachAlone() {
+        Config config = new Config();
+        Parameters parameters = new Parameters("  café  ", "  gpxlab:utf8:text  ", " Water ",
+                null, null, List.of(), List.of(), null);
+        GetPointsSettings.save(config, parameters);
+        GetPointsSettings loaded = GetPointsSettings.load(config);
+        assertEquals("café", loaded.name());
+        assertEquals("gpxlab:utf8:text", loaded.description());
+        assertEquals("Water", loaded.comment());
+        assertEquals("only", new Parameters(" only ", null, null, null, null, List.of(), List.of(), null).name());
+        assertEquals("only", new Parameters(null, " only ", null, null, null, List.of(), List.of(), null).description());
+        assertEquals("only", new Parameters(null, null, " only ", null, null, List.of(), List.of(), null).comment());
+        assertThrows(IllegalArgumentException.class,
+                () -> new Parameters(" ", " ", " ", null, null, List.of(), List.of(), null));
+        GetPointsSettings.save(config, new Parameters(null, null, null, "Ohio", null, List.of(), List.of(), null));
+        loaded = GetPointsSettings.load(config);
+        assertNull(loaded.name());
+        assertNull(loaded.description());
+        assertNull(loaded.comment());
+    }
 }

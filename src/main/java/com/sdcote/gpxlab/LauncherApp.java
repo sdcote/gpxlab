@@ -44,7 +44,7 @@ public class LauncherApp extends Application {
     static final String BUTTON_STYLE = "-fx-background-color: #3c3f41; -fx-text-fill: #ffffff; -fx-font-size: 16px; -fx-padding: 15px; -fx-cursor: hand; -fx-background-radius: 5px;";
     static final String BUTTON_HOVER_STYLE = "-fx-background-color: #4c5052; -fx-text-fill: #ffffff; -fx-font-size: 16px; -fx-padding: 15px; -fx-cursor: hand; -fx-background-radius: 5px;";
     static final String MENU_STYLE = "-fx-base: #3c3f41; -fx-background-color: #3c3f41; -fx-border-color: #4c5052; -fx-border-width: 0 0 1px 0; -fx-font-family: 'Segoe UI', sans-serif; -fx-font-size: 13px;";
-    private static final String APP_TITLE = "GPXLab Launcher";
+    private static final String APP_TITLE = "GPXLab";
     private static final String GPX_FUNCTIONS_TAB = "GPX Functions";
     private static final String POI_MANAGEMENT_TAB = "POI Management";
     private static final String MISC_TAB = "Miscellaneous";
@@ -54,6 +54,7 @@ public class LauncherApp extends Application {
     private static final String SCROLL_PANE_STYLE = "-fx-background: #2b2b2b; -fx-background-color: #2b2b2b;";
     private static final String BADGE_DIRECTORY = "/badges/";
     private static final String DEFAULT_BADGE = "default-badge.svg";
+    private static final String DEFAULT_POI_BADGE = "default-poi-badge.svg";
     private static final float SVG_IMAGE_WIDTH = 64;
     private static final double BADGE_DISPLAY_SIZE = 32;
     private static final String DEFAULT_BUTTON_COLOR = "#3c3f41";
@@ -73,13 +74,17 @@ public class LauncherApp extends Application {
         addCommand(GPX_FUNCTIONS_TAB,
                 new LauncherCommand("KML to GPX", "Convert KML files to standard GPX 1.1.", KmlToGpxTask::display));
         addCommand(POI_MANAGEMENT_TAB,
-                new LauncherCommand("Add POIs", "Add points of interest near GPX tracks.", AddPois::display));
+                new LauncherCommand("Add POIs", "Add points of interest near GPX tracks.", DEFAULT_POI_BADGE,
+                        AddPois::display));
         addCommand(POI_MANAGEMENT_TAB,
-                new LauncherCommand("Load Points", "Import GPX waypoints into the points repository.", LoadPoints::display));
+                new LauncherCommand("Load Points", "Import GPX waypoints into the points repository.", DEFAULT_POI_BADGE,
+                        LoadPoints::display));
         addCommand(POI_MANAGEMENT_TAB,
-                new LauncherCommand("Get Points", "Search and export points from the repository.", GetPoints::display));
+                new LauncherCommand("Get Points", "Search and export points from the repository.", DEFAULT_POI_BADGE,
+                        GetPoints::display));
         addCommand(POI_MANAGEMENT_TAB,
-                new LauncherCommand("Dedup Points", "Find and merge duplicate repository points.", DedupPoints::display));
+                new LauncherCommand("Dedup Points", "Find and merge duplicate repository points.", DEFAULT_POI_BADGE,
+                        DedupPoints::display));
         addCommand(MISC_TAB,
                 new LauncherCommand("Manage Categories", "Search, add, rename, and delete POI categories.",
                         () -> PoiCategoryManagerDialog.show(launcherStage)));

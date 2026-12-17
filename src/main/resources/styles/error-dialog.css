@@ -47,7 +47,7 @@
     -fx-padding: 4 0 0 0;
 }
 .launcher-tabs > .tab-content-area {
-    -fx-padding: 13 0 0 0;
+    -fx-padding: 13.25 0 0 0;
 }
 .tab-pane:focused > .tab-header-area > .headers-region > .tab:selected .focus-indicator {
     -fx-border-style: none;

@@ -7,6 +7,7 @@ import javafx.scene.control.ButtonBar;
 import javafx.scene.control.ButtonType;
 import javafx.scene.control.Dialog;
 import javafx.scene.control.Label;
+import javafx.scene.control.ScrollPane;
 import javafx.scene.control.TextArea;
 import javafx.scene.control.TextField;
 import javafx.scene.layout.GridPane;
@@ -22,16 +23,24 @@ import java.util.Objects;
 /** Search criteria dialog. Construct and show on the JavaFX application thread. */
 public final class GetPointsParametersDialog extends Dialog<GetPointsParametersDialog.Parameters> {
     /** Immutable, normalized search criteria. At least one criterion is required. */
-    public record Parameters(String region, String symbol, List<String> tags, List<String> collections,
+    public record Parameters(String name, String description, String comment, String region, String symbol, List<String> tags, List<String> collections,
                              BoundingBox bounds) {
         public Parameters {
+            name = optional(name);
+            description = optional(description);
+            comment = optional(comment);
             region = optional(region);
             symbol = optional(symbol);
             tags = normalize(tags);
             collections = normalize(collections);
-            if (region == null && symbol == null && tags.isEmpty() && collections.isEmpty() && bounds == null) {
+            if (name == null && description == null && comment == null && region == null && symbol == null && tags.isEmpty() && collections.isEmpty() && bounds == null) {
                 throw new IllegalArgumentException("Enter at least one search criterion");
             }
+        }
+
+        /** Creates criteria without text search filters, for existing callers. */
+        public Parameters(String region, String symbol, List<String> tags, List<String> collections, BoundingBox bounds) {
+            this(null, null, null, region, symbol, tags, collections, bounds);
         }
     }
 
@@ -43,12 +52,22 @@ public final class GetPointsParametersDialog extends Dialog<GetPointsParametersD
     /** Creates a dialog initialized with previously executed criteria. */
     public GetPointsParametersDialog(Window owner, String region, String symbol, List<String> tags,
                                      List<String> collections, BoundingBox bounds) {
+        this(owner, null, null, null, region, symbol, tags, collections, bounds);
+    }
+
+    /** Creates a dialog initialized with all previously executed criteria. */
+    public GetPointsParametersDialog(Window owner, String name, String description, String comment,
+                                     String region, String symbol, List<String> tags,
+                                     List<String> collections, BoundingBox bounds) {
         if (owner != null) initOwner(owner);
         setTitle("Get Points");
         getDialogPane().setStyle("-fx-background-color: #2b2b2b;");
         ButtonType execute = new ButtonType("Execute", ButtonBar.ButtonData.OK_DONE);
         getDialogPane().getButtonTypes().addAll(execute, ButtonType.CANCEL);
 
+        TextField nameField = new TextField(name == null ? "" : name);
+        TextField descriptionField = new TextField(description == null ? "" : description);
+        TextField commentField = new TextField(comment == null ? "" : comment);
         TextField regionField = new TextField(region == null ? "" : region);
         TextField symbolField = new TextField(symbol == null ? "" : symbol);
         TextArea tagsArea = area(tags);
@@ -77,17 +96,24 @@ public final class GetPointsParametersDialog extends Dialog<GetPointsParametersD
         validation.setId("validation-message");
         validation.setStyle("-fx-text-fill: #ff8080;");
         validation.setWrapText(true);
-        VBox content = new VBox(8, label("Region (optional):"), regionField, label("Symbol (optional):"),
+        VBox content = new VBox(8, label("Name (optional):"), nameField,
+                label("Description (optional):"), descriptionField, label("Comments (optional):"), commentField,
+                label("Region (optional):"), regionField, label("Symbol (optional):"),
                 symbolField, label("Tags (optional, one per line):"), tagsArea,
                 label("Collections (optional, one per line):"), collectionsArea,
                 label("Bounding box (optional):"), box, boundsActions, validation);
         content.setPadding(new Insets(20));
         content.setPrefWidth(560);
-        getDialogPane().setContent(content);
+        content.setStyle("-fx-background-color: #2b2b2b;");
+        ScrollPane scroll = new ScrollPane(content);
+        scroll.setFitToWidth(true);
+        scroll.setPrefViewportHeight(650);
+        scroll.setStyle("-fx-background: #2b2b2b; -fx-background-color: #2b2b2b;");
+        getDialogPane().setContent(scroll);
 
         Runnable validate = () -> {
             try {
-                parameters(regionField, symbolField, tagsArea, collectionsArea, minLat, minLon, maxLat, maxLon);
+                parameters(nameField, descriptionField, commentField, regionField, symbolField, tagsArea, collectionsArea, minLat, minLon, maxLat, maxLon);
                 validation.setText("");
                 getDialogPane().lookupButton(execute).setDisable(false);
             } catch (IllegalArgumentException ex) {
@@ -95,7 +121,7 @@ public final class GetPointsParametersDialog extends Dialog<GetPointsParametersD
                 getDialogPane().lookupButton(execute).setDisable(true);
             }
         };
-        for (var field : List.of(regionField, symbolField, tagsArea, collectionsArea, minLat, minLon, maxLat, maxLon)) {
+        for (var field : List.of(nameField, descriptionField, commentField, regionField, symbolField, tagsArea, collectionsArea, minLat, minLon, maxLat, maxLon)) {
             field.textProperty().addListener((observable, oldValue, newValue) -> validate.run());
         }
         mapButton.setOnAction(event -> {
@@ -122,14 +148,15 @@ public final class GetPointsParametersDialog extends Dialog<GetPointsParametersD
         });
         validate.run();
         setResultConverter(button -> button == execute
-                ? parameters(regionField, symbolField, tagsArea, collectionsArea, minLat, minLon, maxLat, maxLon)
+                ? parameters(nameField, descriptionField, commentField, regionField, symbolField, tagsArea, collectionsArea, minLat, minLon, maxLat, maxLon)
                 : null);
     }
 
-    private static Parameters parameters(TextField region, TextField symbol, TextArea tags, TextArea collections,
+    private static Parameters parameters(TextField name, TextField description, TextField comment,
+                                         TextField region, TextField symbol, TextArea tags, TextArea collections,
                                          TextField minLat, TextField minLon, TextField maxLat, TextField maxLon) {
         BoundingBox bounds = parseBounds(minLat.getText(), minLon.getText(), maxLat.getText(), maxLon.getText());
-        return new Parameters(region.getText(), symbol.getText(), Arrays.asList(tags.getText().split("\\R")),
+        return new Parameters(name.getText(), description.getText(), comment.getText(), region.getText(), symbol.getText(), Arrays.asList(tags.getText().split("\\R")),
                 Arrays.asList(collections.getText().split("\\R")), bounds);
     }
 

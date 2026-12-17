@@ -33,4 +33,30 @@ class PointSearchTest {
         assertEquals(0, PointSearch.search(null, null, List.of("missing"), List.of(), null,
                 (value, message) -> { }).size());
     }
+
+    @Test void textFiltersAreLiteralCaseInsensitiveAndCombinedWithExistingCriteria() {
+        PointOfInterest.setDatabasePath(directory.resolve("points"));
+        var match = PointOfInterest.insert(WayPoint.builder().lat(10).lon(20).sym("water")
+                .name("North 100%_Spring").desc("Quiet FOREST path").cmt("Bring \\Water").build(), "Ohio");
+        var wrongText = PointOfInterest.insert(WayPoint.builder().lat(10).lon(20).sym("water")
+                .name("North 100xxSpring").desc("Quiet forest path").cmt("Bring \\water").build(), "Ohio");
+        var wrongRegion = PointOfInterest.insert(match.waypoint(), "Maine");
+        var missingText = PointOfInterest.insert(WayPoint.builder().lat(10).lon(20).sym("water").build(), "Ohio");
+        PointOfInterest.createCollection("trails", null);
+        for (var entry : List.of(match, wrongText, wrongRegion, missingText)) {
+            PointOfInterest.addTag(entry.id(), "spring");
+            PointOfInterest.addToCollection(entry.id(), "trails");
+        }
+        assertEquals(List.of(match.id()), PointSearch.search("Ohio", "water", List.of("spring"),
+                List.of("trails"), new BoundingBox(9, 19, 10, 20), "100%_", "forest", "\\WATER",
+                (value, message) -> { }).stream().map(PointOfInterest.Entry::id).toList());
+        assertEquals(List.of(), PointSearch.search("Ohio", null, List.of(), List.of(), null,
+                "spring", "absent", null, (value, message) -> { }));
+        assertEquals(4, PointSearch.search(null, null, List.of(), List.of(), null,
+                " ", "", null, (value, message) -> { }).size());
+        assertEquals(3, PointSearch.search(null, null, List.of(), List.of(), null,
+                null, "FOREST", null, (value, message) -> { }).size());
+        assertEquals(3, PointSearch.search(null, null, List.of(), List.of(), null,
+                null, null, "water", (value, message) -> { }).size());
+    }
 }

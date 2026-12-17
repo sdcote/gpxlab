@@ -20,7 +20,7 @@ public final class GetPoints {
 
     public static void display() {
         GetPointsSettings saved = GetPointsSettings.load(GPXLab.CONFIG);
-        var dialog = new GetPointsParametersDialog(null, saved.region(), saved.symbol(), saved.tags(),
+        var dialog = new GetPointsParametersDialog(null, saved.name(), saved.description(), saved.comment(), saved.region(), saved.symbol(), saved.tags(),
                 saved.collections(), saved.bounds());
         dialog.showAndWait().ifPresent(parameters -> {
             GetPointsSettings.save(GPXLab.CONFIG, parameters);
@@ -37,7 +37,8 @@ public final class GetPoints {
     private static void run(Parameters parameters, StatusDialog status) {
         try {
             List<Entry> results = PointSearch.search(parameters.region(), parameters.symbol(), parameters.tags(),
-                    parameters.collections(), parameters.bounds(), (progress, message) -> {
+                    parameters.collections(), parameters.bounds(), parameters.name(), parameters.description(),
+                    parameters.comment(), (progress, message) -> {
                         if (status.isCanceled()) throw new CancellationException();
                         status.update(progress, message);
                     });
@@ -67,6 +68,9 @@ public final class GetPoints {
     private static String filename(Parameters parameters) {
         List<String> parts = new ArrayList<>();
         parts.add("points");
+        if (parameters.name() != null) parts.add(parameters.name());
+        if (parameters.description() != null) parts.add(parameters.description());
+        if (parameters.comment() != null) parts.add(parameters.comment());
         if (parameters.region() != null) parts.add(parameters.region());
         if (parameters.symbol() != null) parts.add(parameters.symbol());
         parts.addAll(parameters.tags());
