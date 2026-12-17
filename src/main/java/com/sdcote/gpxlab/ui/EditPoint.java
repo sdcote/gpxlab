@@ -19,12 +19,16 @@ import java.util.*;
 public final class EditPoint extends Dialog<Void> {
     private final long id;
     private final TextField latitude = new TextField(), longitude = new TextField(), elevation = new TextField();
-    private final TextField name = new TextField(), source = new TextField(), symbol = new TextField(), region = new TextField();
+    private final TextField name = new TextField(), source = new TextField(), region = new TextField();
+    private final ComboBox<String> symbol = new ComboBox<>();
+    private final List<String> symbols = new ArrayList<>();
+    private boolean updatingSymbols;
     private final TextArea comment = new TextArea(), description = new TextArea();
     private final MembershipEditor tags = new MembershipEditor("tag"), collections = new MembershipEditor("category");
     private final WebView map = new WebView();
     private final Label status = new Label();
     private State saved;
+    private boolean abandoning;
 
     /** Opens the editor modally for an existing point on the JavaFX application thread.
      * @param id repository identifier
@@ -43,8 +47,26 @@ public final class EditPoint extends Dialog<Void> {
     public EditPoint(Window owner, long id) {
         this.id = id;
         if (owner != null) initOwner(owner);
+        setDialogPane(new DialogPane() {
+            /** Positions the dialog actions at the lower right with the form's margin.
+             * @return the container holding the configured button bar
+             */
+            @Override
+            protected javafx.scene.Node createButtonBar() {
+                ButtonBar bar = (ButtonBar) super.createButtonBar();
+                bar.setButtonOrder("CUAH");
+                HBox box = new HBox(bar);
+                box.setAlignment(javafx.geometry.Pos.CENTER_RIGHT);
+                box.setPadding(new Insets(0, 16, 16, 0));
+                return box;
+            }
+        });
         setTitle("Edit Point");
         setResizable(true);
+        symbol.setId("symbol-choice");
+        symbol.setEditable(true);
+        symbol.setMaxWidth(Double.MAX_VALUE);
+        symbol.getEditor().textProperty().addListener((o, old, value) -> filterSymbols(value));
         reload();
 
         GridPane fields = new GridPane();
@@ -53,7 +75,7 @@ public final class EditPoint extends Dialog<Void> {
         for (var pair : List.of(new Field("Name", name), new Field("Latitude", latitude),
                 new Field("Longitude", longitude), new Field("Elevation (m)", elevation),
                 new Field("Source", source), new Field("Symbol", symbol), new Field("Region", region),
-                new Field("Comment", comment), new Field("Description", description))) {
+                new Field("Description", description), new Field("Comment", comment))) {
             Label label = new Label(pair.label()); label.setLabelFor(pair.control());
             label.setMinWidth(Region.USE_PREF_SIZE);
             fields.add(label, 0, row); fields.add(pair.control(), 1, row++);
@@ -80,16 +102,26 @@ public final class EditPoint extends Dialog<Void> {
         ButtonType save = new ButtonType("Save", ButtonBar.ButtonData.APPLY);
         ButtonType revert = new ButtonType("Revert", ButtonBar.ButtonData.OTHER);
         ButtonType dismiss = new ButtonType("Dismiss", ButtonBar.ButtonData.OTHER);
-        getDialogPane().getButtonTypes().addAll(ButtonType.CANCEL, dismiss, revert, save);
+        getDialogPane().getButtonTypes().addAll(ButtonType.CANCEL, revert, save, dismiss);
+        ButtonBar.setButtonData(getDialogPane().lookupButton(dismiss), ButtonBar.ButtonData.HELP);
+        getDialogPane().lookupButton(ButtonType.CANCEL).addEventFilter(ActionEvent.ACTION, event -> {
+            event.consume();
+            abandoning = true;
+            try { close(); } finally { abandoning = false; }
+        });
         getDialogPane().lookupButton(save).addEventFilter(ActionEvent.ACTION, event -> { save(); event.consume(); });
         getDialogPane().lookupButton(revert).addEventFilter(ActionEvent.ACTION, event -> {
-            if (confirmDiscard()) {
-                try { reload(); }
-                catch (RuntimeException exception) { status.setText("Could not reload: " + exception.getMessage()); }
-            }
+            try { reload(); }
+            catch (RuntimeException exception) { status.setText("Could not reload: " + exception.getMessage()); }
             event.consume();
         });
-        setOnCloseRequest(event -> { if (!confirmDiscard()) event.consume(); });
+        setOnCloseRequest(event -> { if (!abandoning && !confirmDiscard()) event.consume(); });
+        for (TextInputControl field : List.of(name, latitude, longitude, elevation, source, symbol.getEditor(), region, comment, description)) {
+            field.textProperty().addListener((o, old, value) -> updateDirtyState());
+        }
+        tags.applied.getItems().addListener((javafx.collections.ListChangeListener<String>) change -> updateDirtyState());
+        collections.applied.getItems().addListener((javafx.collections.ListChangeListener<String>) change -> updateDirtyState());
+        updateDirtyState();
         getDialogPane().getScene().getWindow().addEventFilter(javafx.stage.WindowEvent.WINDOW_CLOSE_REQUEST, event -> {
             event.consume();
             close();
@@ -101,12 +133,14 @@ public final class EditPoint extends Dialog<Void> {
         Entry entry = PointOfInterest.find(id).orElseThrow(() -> new IllegalArgumentException("Point not found: " + id));
         List<String> tagNames = PointOfInterest.findTags();
         List<String> collectionNames = PointOfInterest.findCollections().stream().map(item -> item.name()).toList();
+        List<String> symbolNames = PointOfInterest.findSymbols();
         Set<String> assignedTags = new LinkedHashSet<>(PointOfInterest.tagsFor(id));
         Set<String> assignedCollections = new LinkedHashSet<>();
         PointOfInterest.collectionsFor(id).forEach(item -> assignedCollections.add(item.name()));
         State loaded = State.from(entry, assignedTags, assignedCollections);
         tags.load(tagNames, assignedTags);
         collections.load(collectionNames, assignedCollections);
+        symbols.clear(); symbols.addAll(symbolNames);
         saved = loaded;
         restore();
     }
@@ -115,7 +149,7 @@ public final class EditPoint extends Dialog<Void> {
     /** Captures the complete editable state without requiring valid numeric input. */
     private State current() {
         return new State(latitude.getText(), longitude.getText(), elevation.getText(), name.getText(),
-                comment.getText(), description.getText(), source.getText(), symbol.getText(), region.getText(),
+                comment.getText(), description.getText(), source.getText(), symbol.getEditor().getText(), region.getText(),
                 tags.selected(), collections.selected());
     }
 
@@ -123,10 +157,25 @@ public final class EditPoint extends Dialog<Void> {
     private void restore() {
         latitude.setText(saved.latitude()); longitude.setText(saved.longitude()); elevation.setText(saved.elevation());
         name.setText(saved.name()); comment.setText(saved.comment()); description.setText(saved.description());
-        source.setText(saved.source()); symbol.setText(saved.symbol()); region.setText(saved.region());
+        source.setText(saved.source()); region.setText(saved.region());
+        updatingSymbols = true;
+        try {
+            symbol.getItems().setAll(symbols);
+            symbol.setValue(saved.symbol());
+            symbol.getEditor().setText(saved.symbol());
+        } finally { updatingSymbols = false; }
         tags.setSelected(saved.tags());
         collections.setSelected(saved.collections());
         status.setText("");
+        updateDirtyState();
+    }
+
+    /** Reflects changes against the last loaded or saved state in the title and Cancel button. */
+    private void updateDirtyState() {
+        if (saved == null || getDialogPane().lookupButton(ButtonType.CANCEL) == null) return;
+        boolean dirty = !saved.equals(current());
+        setTitle(dirty ? "Edit Point*" : "Edit Point");
+        getDialogPane().lookupButton(ButtonType.CANCEL).setDisable(!dirty);
     }
 
     /** Requests confirmation only when the form differs from its saved state. */
@@ -146,6 +195,10 @@ public final class EditPoint extends Dialog<Void> {
             Entry updated = PointOfInterest.update(id, waypoint, emptyToNull(state.region()), state.tags(), state.collections())
                     .orElseThrow(() -> new IllegalStateException("The point no longer exists."));
             saved = State.from(updated, state.tags(), state.collections());
+            if (!state.symbol().isEmpty() && !symbols.contains(state.symbol())) {
+                symbols.add(state.symbol());
+                symbols.sort(Comparator.naturalOrder());
+            }
             tags.catalog.addAll(state.tags().stream().filter(item -> !tags.catalog.contains(item)).toList());
             collections.catalog.addAll(state.collections().stream().filter(item -> !collections.catalog.contains(item)).toList());
             restore(); status.setText("Changes saved.");
@@ -184,6 +237,23 @@ public final class EditPoint extends Dialog<Void> {
 
     /** Converts an empty optional field to the repository's null representation. */
     private static String emptyToNull(String text) { return text.isEmpty() ? null : text; }
+
+    /** Filters repository symbols as the editable choice text changes, preserving uncommitted input.
+     * @param text current editor text
+     */
+    private void filterSymbols(String text) {
+        if (updatingSymbols) return;
+        updatingSymbols = true;
+        try {
+            int caret = symbol.getEditor().getCaretPosition();
+            String query = text == null ? "" : text.toLowerCase(Locale.ROOT);
+            symbol.getItems().setAll(symbols.stream()
+                    .filter(item -> item.toLowerCase(Locale.ROOT).contains(query)).toList());
+            symbol.getEditor().setText(text);
+            symbol.getEditor().positionCaret(caret);
+            if (symbol.getEditor().isFocused() && !symbol.getItems().isEmpty()) symbol.show();
+        } finally { updatingSymbols = false; }
+    }
 
     /** Compact staged membership editor with searchable repository suggestions. */
     private final class MembershipEditor extends VBox {

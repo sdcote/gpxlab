@@ -75,10 +75,10 @@ public class LauncherApp extends Application {
         addCommand(GPX_FUNCTIONS_TAB,
                 new LauncherCommand("KML to GPX", "Convert KML files to standard GPX 1.1.", KmlToGpxTask::display));
         addCommand(POI_MANAGEMENT_TAB,
-                new LauncherCommand("Add POIs", "Enrich a GPX file by adding points of interest near tracks.", DEFAULT_POI_BADGE,
+                new LauncherCommand("Add POIs to GPX", "Enrich a GPX file by adding points of interest near tracks.", DEFAULT_POI_BADGE,
                         AddPois::display));
         addCommand(POI_MANAGEMENT_TAB,
-                new LauncherCommand("Load Points", "Import GPX waypoints into the POI repository.", DEFAULT_POI_BADGE,
+                new LauncherCommand("Load Points from GPX", "Import GPX waypoints into the POI repository.", DEFAULT_POI_BADGE,
                         LoadPoints::display));
         addCommand(POI_MANAGEMENT_TAB,
                 new LauncherCommand("Get Points", "Search and export points from the repository.", DEFAULT_POI_BADGE,

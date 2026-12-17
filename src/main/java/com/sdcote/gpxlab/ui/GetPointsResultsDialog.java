@@ -146,8 +146,9 @@ public final class GetPointsResultsDialog extends Dialog<Void> {
         table.getColumns().add(column("Elevation", entry -> entry.waypoint().getElevation().map(Object::toString).orElse("")));
         table.getColumns().add(column("Symbol", entry -> entry.waypoint().getSymbol().orElse("")));
         table.getColumns().add(column("Region", entry -> entry.region() == null ? "" : entry.region()));
-        table.getColumns().add(column("Comment", entry -> entry.waypoint().getComment().orElse("")));
         table.getColumns().add(column("Description", entry -> entry.waypoint().getDescription().orElse("")));
+        table.getColumns().add(column("Comment", entry -> entry.waypoint().getComment().orElse("")
+                .replaceFirst("\\R[\\s\\S]*", "...")));
         table.getColumns().add(column("Source", entry -> entry.waypoint().getSource().orElse("")));
 
         GridPane actions = new GridPane();

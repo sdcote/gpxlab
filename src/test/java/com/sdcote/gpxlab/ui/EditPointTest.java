@@ -45,18 +45,52 @@ class EditPointTest {
                 EditPoint dialog = new EditPoint(null, entry.id());
                 dialog.show();
                 DialogPane pane = dialog.getDialogPane();
-                TextArea comment = nodes(pane.getContent(), TextArea.class).getFirst();
+                pane.applyCss();
+                pane.layout();
+                assertEquals(java.util.List.of("Cancel", "Revert", "Save", "Dismiss"), pane.getButtonTypes().stream()
+                        .map(ButtonType::getText).toList());
+                Button cancel = button(pane, "Cancel"), revert = button(pane, "Revert"), save = button(pane, "Save");
+                Button dismiss = button(pane, "Dismiss");
+                var contentBounds = pane.sceneToLocal(pane.getContent().localToScene(pane.getContent().getBoundsInLocal()));
+                assertEquals(0, contentBounds.getMinX(), 0.01);
+                assertEquals(0, contentBounds.getMinY(), 0.01);
+                assertEquals(pane.getWidth(), contentBounds.getMaxX(), 0.01);
+                var buttonBounds = pane.sceneToLocal(dismiss.localToScene(dismiss.getBoundsInLocal()));
+                assertEquals(16, pane.getWidth() - buttonBounds.getMaxX(), 0.01);
+                assertEquals(16, pane.getHeight() - buttonBounds.getMaxY(), 1.01);
+                assertTrue(cancel.isDisabled());
+                assertEquals("Edit Point", dialog.getTitle());
+                assertTrue(cancel.localToScene(cancel.getBoundsInLocal()).getMinX()
+                        < revert.localToScene(revert.getBoundsInLocal()).getMinX());
+                assertTrue(revert.localToScene(revert.getBoundsInLocal()).getMinX()
+                        < save.localToScene(save.getBoundsInLocal()).getMinX());
+                assertTrue(save.localToScene(save.getBoundsInLocal()).getMinX()
+                        < dismiss.localToScene(dismiss.getBoundsInLocal()).getMinX());
+                assertTrue(cancel.localToScene(cancel.getBoundsInLocal()).getMinX()
+                        > pane.getWidth() - dismiss.localToScene(dismiss.getBoundsInLocal()).getMaxX());
+                var textAreas = nodes(pane.getContent(), TextArea.class);
+                TextArea description = textAreas.getFirst(), comment = textAreas.getLast();
+                var labels = nodes(pane.getContent(), Label.class);
+                assertTrue(labels.stream().anyMatch(label -> label.getText().equals("Description") && label.getLabelFor() == description));
+                assertTrue(labels.stream().anyMatch(label -> label.getText().equals("Comment") && label.getLabelFor() == comment));
+                description.setText("description\nsecond line");
                 comment.setText("first\nsecond");
+                assertFalse(cancel.isDisabled());
+                assertEquals("Edit Point*", dialog.getTitle());
                 TextField category = (TextField) pane.lookup("#category-search");
                 category.setText("categ");
                 assertEquals(java.util.List.of("category"), list(pane, "category-suggestions").getItems());
                 category.fireEvent(new javafx.event.ActionEvent());
+                assertFalse(cancel.isDisabled());
                 TextField newTag = (TextField) pane.lookup("#tag-search");
                 newTag.setText("tag");
                 newTag.fireEvent(new javafx.event.ActionEvent());
                 button(pane, "Save").fire();
                 assertTrue(dialog.isShowing());
+                assertTrue(cancel.isDisabled());
+                assertEquals("Edit Point", dialog.getTitle());
                 assertEquals("first\nsecond", PointOfInterest.find(entry.id()).orElseThrow().waypoint().getComment().orElseThrow());
+                assertEquals("description\nsecond line", PointOfInterest.find(entry.id()).orElseThrow().waypoint().getDescription().orElseThrow());
                 assertEquals(Set.of("tag"), Set.copyOf(PointOfInterest.tagsFor(entry.id())));
                 assertEquals("category", PointOfInterest.collectionsFor(entry.id()).getFirst().name());
                 category.setText("brand new");
@@ -80,20 +114,33 @@ class EditPointTest {
                 assertEquals(java.util.List.of("new category"), list(pane, "category-applied").getItems());
                 assertEquals(java.util.List.of("external tag"), list(pane, "tag-applied").getItems());
                 comment.setText("dirty");
+                assertFalse(cancel.isDisabled());
+                revert.fire();
+                assertEquals("external", comment.getText());
+                assertTrue(cancel.isDisabled());
+                assertEquals("Edit Point", dialog.getTitle());
+                comment.setText("dirty");
                 answerConfirmation(ButtonType.NO);
-                button(pane, "Dismiss").fire();
+                dismiss.fire();
                 assertTrue(dialog.isShowing());
-                answerConfirmation(ButtonType.YES);
                 button(pane, "Cancel").fire();
                 assertFalse(dialog.isShowing());
+                assertEquals("external", PointOfInterest.find(entry.id()).orElseThrow().waypoint().getComment().orElseThrow());
+
+                EditPoint dismissed = new EditPoint(null, entry.id());
+                dismissed.show();
+                nodes(dismissed.getDialogPane().getContent(), TextArea.class).getFirst().setText("abandoned");
+                answerConfirmation(ButtonType.YES);
+                button(dismissed.getDialogPane(), "Dismiss").fire();
+                assertFalse(dismissed.isShowing());
+                assertEquals("external", PointOfInterest.find(entry.id()).orElseThrow().waypoint().getComment().orElseThrow());
 
                 EditPoint second = new EditPoint(null, entry.id());
                 second.show();
                 DialogPane secondPane = second.getDialogPane();
-                TextArea secondComment = nodes(secondPane.getContent(), TextArea.class).getFirst();
+                TextArea secondComment = nodes(secondPane.getContent(), TextArea.class).getLast();
                 secondComment.setText("preserve me");
                 PointOfInterest.delete(entry.id());
-                answerConfirmation(ButtonType.YES);
                 button(secondPane, "Revert").fire();
                 assertTrue(second.isShowing());
                 assertEquals("preserve me", secondComment.getText());
@@ -109,7 +156,7 @@ class EditPointTest {
                 Platform.runLater(() -> Window.getWindows().stream().filter(Window::isShowing)
                         .map(Window::getScene).filter(java.util.Objects::nonNull).map(scene -> scene.getRoot())
                         .filter(root -> root instanceof DialogPane).map(root -> (DialogPane) root)
-                        .filter(p -> p.getButtonTypes().stream().anyMatch(type -> type.getText().equals("Dismiss")))
+                        .filter(p -> p.getButtonTypes().stream().anyMatch(type -> type.getText().equals("Revert")))
                         .findFirst().ifPresent(p -> button(p, "Dismiss").fire()));
                 EditPoint.showAndWait(modalEntry.id(), null);
                 return null;
@@ -168,7 +215,8 @@ class EditPointTest {
                 double width = map.getWidth();
                 content.resize(1200, 700); content.layout();
                 assertTrue(map.getWidth() > width);
-                answerConfirmation(ButtonType.NO);
+                assertTrue(button(pane, "Cancel").isDisabled());
+                assertEquals("Edit Point", dialog.getTitle());
                 button(pane, "Dismiss").fire();
                 assertFalse(dialog.isShowing());
 
@@ -185,9 +233,52 @@ class EditPointTest {
                         0, 0, 0, 0, javafx.scene.input.MouseButton.PRIMARY, 2,
                         false, false, false, false, true, false, false, true, false, false, null));
                 assertEquals(java.util.List.of("Existing tag"), list(secondPane, "tag-applied").getItems());
+                assertFalse(button(secondPane, "Cancel").isDisabled());
+                assertEquals("Edit Point*", second.getTitle());
                 button(secondPane, "Save").fire();
                 assertEquals(java.util.List.of("Existing tag"), PointOfInterest.tagsFor(entry.id()));
                 button(secondPane, "Dismiss").fire();
+                return null;
+            });
+            Platform.runLater(task);
+            task.get(30, TimeUnit.SECONDS);
+        } finally {
+            PointOfInterest.shutdown();
+        }
+    }
+
+    /** Verifies substring filtering, selection, custom values, and repository-backed revert. */
+    @Test
+    void symbolChoiceFiltersAndSavesCustomValues(@TempDir Path directory) throws Exception {
+        PointOfInterest.setDatabasePath(directory.resolve("points"));
+        try {
+            var entry = PointOfInterest.insert(WayPoint.builder().lat(1).lon(2).sym("Original").build());
+            PointOfInterest.insert(WayPoint.builder().lat(3).lon(4).sym("Blue Flag").build());
+            PointOfInterest.insert(WayPoint.builder().lat(5).lon(6).sym("Red Flag").build());
+            FutureTask<Void> task = new FutureTask<>(() -> {
+                EditPoint dialog = new EditPoint(null, entry.id());
+                dialog.show();
+                DialogPane pane = dialog.getDialogPane();
+                @SuppressWarnings("unchecked")
+                ComboBox<String> choice = (ComboBox<String>) pane.lookup("#symbol-choice");
+                assertTrue(choice.isEditable());
+                assertEquals(java.util.List.of("Blue Flag", "Original", "Red Flag"), choice.getItems());
+                choice.getEditor().setText("FLAG");
+                assertEquals(java.util.List.of("Blue Flag", "Red Flag"), choice.getItems());
+                choice.getSelectionModel().select("Blue Flag");
+                button(pane, "Save").fire();
+                assertEquals("Blue Flag", PointOfInterest.find(entry.id()).orElseThrow().waypoint().getSymbol().orElseThrow());
+                choice.getEditor().setText("New Symbol");
+                assertTrue(choice.getItems().isEmpty());
+                button(pane, "Save").fire();
+                assertEquals("New Symbol", PointOfInterest.find(entry.id()).orElseThrow().waypoint().getSymbol().orElseThrow());
+                assertTrue(choice.getItems().contains("New Symbol"));
+                PointOfInterest.updateSymbol(entry.id(), "External");
+                button(pane, "Revert").fire();
+                assertEquals("External", choice.getEditor().getText());
+                assertTrue(choice.getItems().contains("External"));
+                button(pane, "Dismiss").fire();
+                assertFalse(dialog.isShowing());
                 return null;
             });
             Platform.runLater(task);
