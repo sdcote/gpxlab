@@ -245,6 +245,107 @@ class PointOfInterestTest {
         assertEquals(0, PointOfInterest.count());
     }
 
+    /** Verifies symbol discovery removes missing and duplicate values, preserves case, and reflects updates. */
+    @Test
+    void listsDistinctSymbolsInSortedOrderAndTracksUpdates() {
+        assertTrue(PointOfInterest.findSymbols().isEmpty());
+        Entry first = PointOfInterest.insert(WayPoint.builder().lat(11).lon(12).sym("Hiking").build());
+        PointOfInterest.insert(WayPoint.builder().lat(13).lon(14).sym("Campground").build());
+        PointOfInterest.insert(WayPoint.builder().lat(15).lon(16).sym("Hiking").build());
+        PointOfInterest.insert(waypoint(17, 18, "No symbol"));
+        PointOfInterest.insert(WayPoint.builder().lat(19).lon(20).sym("hiking").build());
+
+        assertEquals(List.of("Campground", "Hiking", "hiking"), PointOfInterest.findSymbols());
+        assertThrows(UnsupportedOperationException.class, () -> PointOfInterest.findSymbols().clear());
+
+        PointOfInterest.updateSymbol(first.id(), "Water Source");
+        assertEquals(List.of("Campground", "Hiking", "Water Source", "hiking"), PointOfInterest.findSymbols());
+        PointOfInterest.updateSymbol(first.id(), null);
+        assertEquals(List.of("Campground", "Hiking", "hiking"), PointOfInterest.findSymbols());
+    }
+
+    /** Verifies exact bulk symbol moves preserve POI data and notify observers after commit. */
+    @Test
+    void movesExactSymbolAcrossPointsAndNotifiesAfterCommit() throws Exception {
+        String sourceSymbol = "  [A]*?  ";
+        String destinationSymbol = "Destination";
+        Entry first = PointOfInterest.insert(WayPoint.builder().lat(11).lon(12).ele(14).name("First")
+                .cmt("First comment").desc("First description").src("Survey").sym(sourceSymbol).build(), "North");
+        Entry second = PointOfInterest.insert(WayPoint.builder().lat(13).lon(14).name("Second")
+                .sym(sourceSymbol).build(), "South");
+        Entry caseVariant = PointOfInterest.insert(WayPoint.builder().lat(15).lon(16).sym("  [a]*?  ").build());
+        Entry whitespaceVariant = PointOfInterest.insert(WayPoint.builder().lat(17).lon(18).sym("[A]*?").build());
+        Entry destination = PointOfInterest.insert(WayPoint.builder().lat(19).lon(20).sym(destinationSymbol).build());
+        PointOfInterest.addTag(first.id(), "kept tag");
+        PointOfInterest.createCollection("Kept category", null);
+        PointOfInterest.addToCollection(first.id(), "Kept category");
+        Entry firstBefore = PointOfInterest.find(first.id()).orElseThrow();
+        Entry secondBefore = PointOfInterest.find(second.id()).orElseThrow();
+        Instant destinationModifiedAt = PointOfInterest.find(destination.id()).orElseThrow().modifiedAt();
+        List<ChangeEvent> events = new ArrayList<>();
+        List<String> observedSymbols = new ArrayList<>();
+        Consumer<ChangeEvent> observer = event -> {
+            events.add(event);
+            observedSymbols.add(PointOfInterest.find(event.entry().id()).orElseThrow()
+                    .waypoint().getSymbol().orElseThrow());
+        };
+        PointOfInterest.addObserver(observer);
+        try {
+            Thread.sleep(10);
+            assertEquals(2, PointOfInterest.moveSymbol(sourceSymbol, destinationSymbol));
+        } finally {
+            PointOfInterest.removeObserver(observer);
+        }
+
+        Entry firstAfter = PointOfInterest.find(first.id()).orElseThrow();
+        Entry secondAfter = PointOfInterest.find(second.id()).orElseThrow();
+        assertEquals(firstBefore.waypoint().toBuilder().sym(destinationSymbol).build(), firstAfter.waypoint());
+        assertEquals(secondBefore.waypoint().toBuilder().sym(destinationSymbol).build(), secondAfter.waypoint());
+        assertEquals(firstBefore.createdAt(), firstAfter.createdAt());
+        assertEquals(secondBefore.createdAt(), secondAfter.createdAt());
+        assertEquals(firstBefore.region(), firstAfter.region());
+        assertEquals(secondBefore.region(), secondAfter.region());
+        assertTrue(firstAfter.modifiedAt().isAfter(firstBefore.modifiedAt()));
+        assertTrue(secondAfter.modifiedAt().isAfter(secondBefore.modifiedAt()));
+        assertEquals(List.of("kept tag"), PointOfInterest.tagsFor(first.id()));
+        assertEquals(List.of("Kept category"), PointOfInterest.collectionsFor(first.id()).stream()
+                .map(CollectionInfo::name).toList());
+        assertEquals("  [a]*?  ", PointOfInterest.find(caseVariant.id()).orElseThrow().waypoint()
+                .getSymbol().orElseThrow());
+        assertEquals("[A]*?", PointOfInterest.find(whitespaceVariant.id()).orElseThrow().waypoint()
+                .getSymbol().orElseThrow());
+        assertEquals(destinationModifiedAt, PointOfInterest.find(destination.id()).orElseThrow().modifiedAt());
+        assertEquals(List.of(first.id(), second.id()), events.stream().map(event -> event.entry().id()).toList());
+        assertTrue(events.stream().allMatch(event -> event.type() == ChangeType.UPDATE
+                && destinationSymbol.equals(event.entry().waypoint().getSymbol().orElseThrow())));
+        assertEquals(List.of("  [a]*?  ", destinationSymbol, "[A]*?"), PointOfInterest.findSymbols());
+        assertEquals(List.of(destinationSymbol, destinationSymbol), observedSymbols);
+    }
+
+    /** Verifies missing destinations are rejected and moving a symbol to itself emits no changes. */
+    @Test
+    void rejectsMissingSymbolDestinationAndTreatsSameSymbolAsNoOp() {
+        String symbol = "Current";
+        Entry point = PointOfInterest.insert(WayPoint.builder().lat(21).lon(22).sym(symbol).build());
+        Instant modifiedAt = PointOfInterest.find(point.id()).orElseThrow().modifiedAt();
+        List<ChangeEvent> events = new ArrayList<>();
+        Consumer<ChangeEvent> observer = events::add;
+        PointOfInterest.addObserver(observer);
+        try {
+            assertEquals(0, PointOfInterest.moveSymbol(symbol, symbol));
+            assertThrows(IllegalArgumentException.class, () -> PointOfInterest.moveSymbol(symbol, "Missing"));
+            assertThrows(NullPointerException.class, () -> PointOfInterest.moveSymbol(null, symbol));
+            assertThrows(NullPointerException.class, () -> PointOfInterest.moveSymbol(symbol, null));
+        } finally {
+            PointOfInterest.removeObserver(observer);
+        }
+
+        Entry unchanged = PointOfInterest.find(point.id()).orElseThrow();
+        assertEquals(symbol, unchanged.waypoint().getSymbol().orElseThrow());
+        assertEquals(modifiedAt, unchanged.modifiedAt());
+        assertTrue(events.isEmpty());
+    }
+
     /**
      * Verifies POI metadata and relationship tables are present in the initialized schema.
      *

@@ -84,6 +84,7 @@ public final class GetPointsResultsDialog extends Dialog<Void> {
         getDialogPane().getButtonTypes().add(ButtonType.CLOSE);
         ((Button) getDialogPane().lookupButton(ButtonType.CLOSE)).setText("Dismiss");
 
+        table.setId("get-points-results-table");
         table.setItems(FXCollections.observableArrayList(List.copyOf(results)));
         table.setEditable(false);
         table.getSelectionModel().setSelectionMode(SelectionMode.MULTIPLE);

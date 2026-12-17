@@ -304,6 +304,58 @@ public abstract class PointOfInterest {
     }
 
     /**
+     * Moves every POI with the exact source symbol to an existing destination symbol in one transaction.
+     * Matching is case-sensitive and preserves whitespace and wildcard characters. Each changed POI
+     * receives a new modification timestamp and one update event after commit; a same-symbol move is a no-op.
+     *
+     * @param currentSymbol exact symbol value to move
+     * @param destinationSymbol exact existing symbol value to assign
+     * @return the number of POIs whose symbols changed
+     * @throws NullPointerException if either symbol is null
+     * @throws IllegalArgumentException if the destination symbol does not currently exist
+     * @throws RepositoryException if a database operation fails
+     */
+    public static int moveSymbol(String currentSymbol, String destinationSymbol) {
+        Objects.requireNonNull(currentSymbol, "currentSymbol");
+        Objects.requireNonNull(destinationSymbol, "destinationSymbol");
+        List<Entry> changed = executeTransaction("move POI symbol", connection -> {
+            try (PreparedStatement destination = connection.prepareStatement(
+                    "SELECT 1 FROM " + POI_TABLE + " WHERE \"symbol\" = ?")) {
+                destination.setString(1, destinationSymbol);
+                try (ResultSet result = destination.executeQuery()) {
+                    if (!result.next()) {
+                        throw new IllegalArgumentException("Unknown POI destination symbol: " + destinationSymbol);
+                    }
+                }
+            }
+            if (currentSymbol.equals(destinationSymbol)) return List.of();
+
+            List<Entry> sources = selectEntries(connection, "SELECT " + ENTRY_COLUMNS + " FROM " + POI_TABLE
+                    + " WHERE \"symbol\" = ? ORDER BY \"id\" FOR UPDATE",
+                    statement -> statement.setString(1, currentSymbol));
+            List<Entry> updated = new ArrayList<>();
+            try (PreparedStatement statement = connection.prepareStatement("UPDATE " + POI_TABLE
+                    + " SET \"symbol\" = ?, \"modified_at\" = CURRENT_TIMESTAMP "
+                    + "WHERE \"id\" = ? AND \"symbol\" = ?")) {
+                for (Entry source : sources) {
+                    statement.setString(1, destinationSymbol);
+                    statement.setLong(2, source.id());
+                    statement.setString(3, currentSymbol);
+                    if (statement.executeUpdate() != 1) {
+                        throw new SQLException("POI symbol changed during move: " + source.id());
+                    }
+                    Entry entry = find(connection, source.id());
+                    if (entry == null) throw new SQLException("POI disappeared during symbol move: " + source.id());
+                    updated.add(entry);
+                }
+            }
+            return List.copyOf(updated);
+        });
+        changed.forEach(entry -> notifyObservers(new ChangeEvent(ChangeType.UPDATE, entry)));
+        return changed.size();
+    }
+
+    /**
      * Finds a record by its database-generated identifier.
      *
      * @param id positive record identifier
@@ -353,6 +405,20 @@ public abstract class PointOfInterest {
     public static List<Entry> findAll() {
         return executeRead("list POIs", connection -> selectEntries(connection,
                 "SELECT " + ENTRY_COLUMNS + " FROM " + POI_TABLE + " ORDER BY \"id\"", statement -> { }));
+    }
+
+    /**
+     * Returns all non-null waypoint symbols as an immutable, distinct list in natural order.
+     *
+     * @return the exact symbol values used by stored POIs, without duplicates
+     * @throws RepositoryException if the POI records cannot be read
+     */
+    public static List<String> findSymbols() {
+        return findAll().stream()
+                .flatMap(entry -> entry.waypoint().getSymbol().stream())
+                .distinct()
+                .sorted()
+                .toList();
     }
 
     public static List<Entry> findAll(Runnable rowRead) {

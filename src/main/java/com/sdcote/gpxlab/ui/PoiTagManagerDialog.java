@@ -256,20 +256,20 @@ public final class PoiTagManagerDialog extends Dialog<Void> {
     }
 
     /**
-     * Matches a tag against a case-insensitive prefix glob, preserving literal bracket syntax in tag names.
+     * Matches a catalog value against a case-insensitive prefix glob, preserving literal bracket syntax.
      *
-     * @param tag catalog name
+     * @param value catalog value
      * @param query current search text
-     * @return whether the tag starts with the query's glob pattern
+     * @return whether the value starts with the query's glob pattern
      */
-    private static boolean matchesSearch(String tag, String query) {
+    static boolean matchesSearch(String value, String query) {
         if (query.isEmpty()) return true;
-        String normalizedTag = tag.toLowerCase(Locale.ROOT);
+        String normalizedValue = value.toLowerCase(Locale.ROOT);
         String normalizedQuery = query.toLowerCase(Locale.ROOT);
         if (normalizedQuery.chars().anyMatch(Character::isWhitespace)) {
-            return wildcardPattern(normalizedQuery).matcher(normalizedTag).matches();
+            return wildcardPattern(normalizedQuery).matcher(normalizedValue).matches();
         }
-        return new Glob(escapeGlobLiterals(normalizedQuery) + '*').isFileMatched(normalizedTag);
+        return new Glob(escapeGlobLiterals(normalizedQuery) + '*').isFileMatched(normalizedValue);
     }
 
     /**

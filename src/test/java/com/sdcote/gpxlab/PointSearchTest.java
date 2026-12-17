@@ -59,4 +59,19 @@ class PointSearchTest {
         assertEquals(3, PointSearch.search(null, null, List.of(), List.of(), null,
                 null, null, "water", (value, message) -> { }).size());
     }
+
+    /** Verifies symbol filters compare exact stored values, including whitespace and glob characters. */
+    @Test void symbolFilterMatchesExactWhitespaceAndCaseSensitiveValue() {
+        PointOfInterest.setDatabasePath(directory.resolve("points"));
+        var exact = PointOfInterest.insert(WayPoint.builder().lat(10).lon(20).sym("  [A]*  ").build());
+        var trimmed = PointOfInterest.insert(WayPoint.builder().lat(11).lon(21).sym("[A]*").build());
+        var differentCase = PointOfInterest.insert(WayPoint.builder().lat(12).lon(22).sym("  [a]*  ").build());
+
+        assertEquals(List.of(exact.id()), PointSearch.search(null, "  [A]*  ", List.of(), List.of(), null,
+                (value, message) -> { }).stream().map(PointOfInterest.Entry::id).toList());
+        assertEquals(List.of(trimmed.id()), PointSearch.search(null, "[A]*", List.of(), List.of(), null,
+                (value, message) -> { }).stream().map(PointOfInterest.Entry::id).toList());
+        assertEquals(List.of(differentCase.id()), PointSearch.search(null, "  [a]*  ", List.of(), List.of(), null,
+                (value, message) -> { }).stream().map(PointOfInterest.Entry::id).toList());
+    }
 }

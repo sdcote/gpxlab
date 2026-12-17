@@ -6,6 +6,7 @@ import coyote.commons.dataframe.DataField;
 import coyote.commons.dataframe.DataFrame;
 import coyote.commons.log.Log;
 import com.sdcote.gpxlab.ui.PoiCategoryManagerDialog;
+import com.sdcote.gpxlab.ui.PoiSymbolManagerDialog;
 import com.sdcote.gpxlab.ui.PoiTagManagerDialog;
 import javafx.application.Application;
 import javafx.application.Platform;
@@ -49,7 +50,7 @@ public class LauncherApp extends Application {
     private static final String POI_MANAGEMENT_TAB = "POI Management";
     private static final String MISC_TAB = "Miscellaneous";
     private static final String GPX_FUNCTIONS_TOOLTIP = "Tools for cleaning, simplifying, and converting GPX files.";
-    private static final String POI_MANAGEMENT_TOOLTIP = "Tools for adding, importing, searching, and deduplicating points of interest.";
+    private static final String POI_MANAGEMENT_TOOLTIP = "Tools for adding, importing, searching, deduplicating, and managing points of interest.";
     private static final String MISC_TOOLTIP = "Tools for managing POI categories and tags.";
     private static final String SCROLL_PANE_STYLE = "-fx-background: #2b2b2b; -fx-background-color: #2b2b2b;";
     private static final String BADGE_DIRECTORY = "/badges/";
@@ -74,10 +75,10 @@ public class LauncherApp extends Application {
         addCommand(GPX_FUNCTIONS_TAB,
                 new LauncherCommand("KML to GPX", "Convert KML files to standard GPX 1.1.", KmlToGpxTask::display));
         addCommand(POI_MANAGEMENT_TAB,
-                new LauncherCommand("Add POIs", "Add points of interest near GPX tracks.", DEFAULT_POI_BADGE,
+                new LauncherCommand("Add POIs", "Enrich a GPX file by adding points of interest near tracks.", DEFAULT_POI_BADGE,
                         AddPois::display));
         addCommand(POI_MANAGEMENT_TAB,
-                new LauncherCommand("Load Points", "Import GPX waypoints into the points repository.", DEFAULT_POI_BADGE,
+                new LauncherCommand("Load Points", "Import GPX waypoints into the POI repository.", DEFAULT_POI_BADGE,
                         LoadPoints::display));
         addCommand(POI_MANAGEMENT_TAB,
                 new LauncherCommand("Get Points", "Search and export points from the repository.", DEFAULT_POI_BADGE,
@@ -85,6 +86,9 @@ public class LauncherApp extends Application {
         addCommand(POI_MANAGEMENT_TAB,
                 new LauncherCommand("Dedup Points", "Find and merge duplicate repository points.", DEFAULT_POI_BADGE,
                         DedupPoints::display));
+        addCommand(POI_MANAGEMENT_TAB,
+                new LauncherCommand("Manage Symbols", "Search distinct symbols used by points in the POI repository.",
+                        DEFAULT_POI_BADGE, () -> PoiSymbolManagerDialog.show(launcherStage)));
         addCommand(MISC_TAB,
                 new LauncherCommand("Manage Categories", "Search, add, rename, and delete POI categories.",
                         () -> PoiCategoryManagerDialog.show(launcherStage)));
