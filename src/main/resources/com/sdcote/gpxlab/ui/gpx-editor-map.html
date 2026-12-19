@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="leaflet/leaflet.css">
+  <style>
+    html, body, #map { width: 100%; height: 100%; margin: 0; padding: 0; box-sizing: border-box; }
+    html, body { overflow: hidden; background: #17202a; }
+    .gpx-marker { background: transparent; border: 0; color: #ff5638; font: bold 20px sans-serif; text-align: center; }
+    .gpx-marker.route { color: #ff9a35; }
+    .gpx-marker.track { color: #315cff; text-shadow: 0 0 2px #fff; }
+    .gpx-marker.selected { color: #ffe66d; text-shadow: 0 0 5px #111; }
+    .gpx-popup { color: #202020; font: 13px sans-serif; }
+    #error { padding: 1em; color: #fff; font: 14px sans-serif; }
+  </style>
+  <script>window.L_DISABLE_3D = true;</script>
+  <script src="leaflet/leaflet.js"></script>
+</head>
+<body>
+<div id="map"></div>
+<script>
+  var map, featureLayer, markerById = {}, pointById = {}, selectedMarkerId = '';
+  try {
+    map = L.map('map', {fadeAnimation: false, zoomAnimation: false, markerZoomAnimation: false,
+      doubleClickZoom: false}).setView([0, 0], 2);
+    var tiles = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      minZoom: 0, maxZoom: 19,
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+    });
+    tiles.on('tileerror', function () {
+      if (window.editorBridge) window.editorBridge.onMapTileError();
+    });
+    tiles.addTo(map);
+    featureLayer = L.featureGroup().addTo(map);
+  } catch (error) {
+    document.getElementById('map').innerHTML = '<div id="error">Map unavailable. Check your internet connection.</div>';
+    map = null;
+  }
+
+  function mapAvailable() { return !!map && !!featureLayer; }
+
+  function decodeBase64(value) {
+    return decodeURIComponent(Array.prototype.map.call(atob(value), function (character) {
+      return '%' + ('00' + character.charCodeAt(0).toString(16)).slice(-2);
+    }).join(''));
+  }
+
+  function markerIcon(point, selected, angle) {
+    var type = point.type === 'track' ? 'track' : point.type === 'route' ? 'route' : '';
+    var character = type === 'track' ? '➤' : type === 'route' ? '◆' : '●';
+    var rotation = type === 'track' ? 'transform:rotate(' + angle + 'deg);' : '';
+    var selectedClass = selected ? ' selected' : '';
+    return L.divIcon({className: 'gpx-marker ' + type + selectedClass,
+      html: '<span style="display:block;' + rotation + '">' + character + '</span>',
+      iconSize: [22, 22], iconAnchor: [11, 11]});
+  }
+
+  function pointBearing(first, second) {
+    var lat1 = first.lat * Math.PI / 180, lat2 = second.lat * Math.PI / 180;
+    var delta = (second.lon - first.lon) * Math.PI / 180;
+    return Math.atan2(Math.sin(delta) * Math.cos(lat2),
+      Math.cos(lat1) * Math.sin(lat2) - Math.sin(lat1) * Math.cos(lat2) * Math.cos(delta)) * 180 / Math.PI;
+  }
+
+  function updateTrackArrows(lines) {
+    lines.forEach(function (line) {
+      for (var index = 0; index < line.length; index++) {
+        var current = pointById[line[index]], next = pointById[line[index + 1]];
+        var marker = markerById[line[index]];
+        if (current && marker && current.type === 'track') {
+          current.angle = next ? pointBearing(current, next) - 90 : 0;
+          marker.setIcon(markerIcon(current, current.id === selectedMarkerId, current.angle));
+        }
+      }
+    });
+  }
+
+  function notifySelection(point) {
+    if (!point) return;
+    selectedMarkerId = point.id;
+    if (window.editorBridge) {
+      window.editorBridge.onMapPointSelected(point.id, point.label, point.lat, point.lon);
+    }
+    renderSelectedMarkers();
+  }
+
+  function renderSelectedMarkers() {
+    Object.keys(markerById).forEach(function (id) {
+      var point = pointById[id], marker = markerById[id];
+      if (!point || !marker) return;
+      marker.setIcon(markerIcon(point, id === selectedMarkerId, point.angle || 0));
+    });
+  }
+
+  function renderFeatures(encoded, selectedId, fit) {
+    if (!mapAvailable()) return false;
+    var data;
+    try { data = JSON.parse(decodeBase64(encoded)); }
+    catch (error) { return false; }
+    featureLayer.clearLayers();
+    markerById = {};
+    pointById = {};
+    selectedMarkerId = selectedId || '';
+    data.points.forEach(function (point) { pointById[point.id] = point; });
+    data.lines.forEach(function (line) {
+      var coordinates = line.map(function (id) {
+        var point = pointById[id];
+        return point ? [point.lat, point.lon] : null;
+      }).filter(Boolean);
+      if (coordinates.length > 1) {
+        var kind = pointById[line[0]] ? pointById[line[0]].type : 'track';
+        L.polyline(coordinates, {color: kind === 'route' ? '#f08c31' : '#315cff', weight: 4,
+          opacity: 0.9}).addTo(featureLayer);
+      }
+    });
+    data.points.forEach(function (point) {
+      var marker = L.marker([point.lat, point.lon], {icon: markerIcon(point, point.id === selectedMarkerId, 0),
+        draggable: !!point.draggable, keyboard: true, title: point.label}).addTo(featureLayer);
+      var popup = document.createElement('div');
+      popup.className = 'gpx-popup';
+      popup.textContent = point.label + ' — ' + point.lat.toFixed(6) + ', ' + point.lon.toFixed(6);
+      marker.bindPopup(popup);
+      marker.on('click', function () { notifySelection(point); marker.openPopup(); });
+      marker.on('dblclick', function () {
+        if (window.editorBridge) window.editorBridge.onMapPointEditRequested(point.id);
+      });
+      marker.on('dragend', function (event) {
+        var location = event.target.getLatLng();
+        point.lat = location.lat;
+        point.lon = location.lng;
+        if (window.editorBridge) window.editorBridge.onMapPointDragged(point.id, location.lat, location.lng);
+      });
+      markerById[point.id] = marker;
+    });
+    updateTrackArrows(data.lines);
+    renderSelectedMarkers();
+    if (fit) fitFeatures();
+    return true;
+  }
+
+  function fitFeatures() {
+    if (!mapAvailable()) return;
+    var bounds = featureLayer.getBounds();
+    if (!bounds.isValid()) return;
+    if (bounds.getSouthWest().equals(bounds.getNorthEast())) map.setView(bounds.getCenter(), 14, {animate: false});
+    else map.fitBounds(bounds, {padding: [28, 28], maxZoom: 16, animate: false});
+  }
+
+  function fitPoints(encodedIds) {
+    if (!mapAvailable()) return false;
+    var ids;
+    try { ids = JSON.parse(decodeBase64(encodedIds)); }
+    catch (error) { return false; }
+    var bounds = L.latLngBounds([]);
+    ids.forEach(function (id) {
+      var marker = markerById[id];
+      if (marker) bounds.extend(marker.getLatLng());
+    });
+    if (!bounds.isValid()) return false;
+    if (bounds.getSouthWest().equals(bounds.getNorthEast())) map.setView(bounds.getCenter(), 16, {animate: false});
+    else map.fitBounds(bounds, {padding: [28, 28], maxZoom: 18, animate: false});
+    return true;
+  }
+
+  function centerPoint(id, zoom, setZoom) {
+    if (!mapAvailable() || !markerById[id]) return false;
+    var point = markerById[id].getLatLng();
+    if (setZoom) map.setView(point, zoom, {animate: false});
+    else map.panTo(point, {animate: false});
+    return true;
+  }
+
+  function resizeMap() {
+    if (!mapAvailable()) return;
+    requestAnimationFrame(function () {
+      map.invalidateSize({animate: false, debounceMoveend: true});
+      requestAnimationFrame(function () { map.invalidateSize({animate: false, debounceMoveend: true}); });
+    });
+  }
+</script>
+</body>
+</html>

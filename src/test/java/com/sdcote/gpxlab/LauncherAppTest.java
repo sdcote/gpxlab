@@ -78,8 +78,9 @@ class LauncherAppTest {
                             "Tools for adding, importing, searching, deduplicating, and managing points of interest.",
                             "Tools for managing POI categories and tags."),
                     tabs.getTabs().stream().map(tab -> tab.getTooltip().getText()).toList());
-            assertEquals(List.of("Sanitize GPX", "GPX Simplifier", "KML to GPX"), buttonNames(tabs.getTabs().get(0)));
-            assertEquals(List.of("Add POIs", "Load Points", "Get Points", "Dedup Points", "Manage Symbols"),
+            assertEquals(List.of("Sanitize GPX", "GPX Simplifier", "KML to GPX", "GPX Editor"),
+                    buttonNames(tabs.getTabs().get(0)));
+            assertEquals(List.of("Add POIs to GPX", "Load Points from GPX", "Get Points", "Dedup Points", "Manage Symbols"),
                     buttonNames(tabs.getTabs().get(1)));
             assertEquals(List.of("Manage Categories", "Manage POI Tags"), buttonNames(tabs.getTabs().get(2)));
         } finally {
@@ -94,7 +95,7 @@ class LauncherAppTest {
     @Test
     void poiManagementCommandsUsePoiBadge() throws Exception {
         LauncherApp app = new LauncherApp();
-        List<String> poiCommandNames = List.of("Add POIs", "Load Points", "Get Points", "Dedup Points",
+        List<String> poiCommandNames = List.of("Add POIs to GPX", "Load Points from GPX", "Get Points", "Dedup Points",
                 "Manage Symbols");
         List<LauncherCommand> poiCommands = app.commands().stream()
                 .filter(command -> poiCommandNames.contains(command.name()))
@@ -226,7 +227,7 @@ class LauncherAppTest {
         assertThrows(IllegalArgumentException.class, () -> app.addCommand(null, command));
         assertThrows(IllegalArgumentException.class, () -> app.addCommand("  ", command));
         assertThrows(IllegalArgumentException.class, () -> app.addCommand("Custom Tasks", null));
-        assertEquals(10, app.commands().size());
+        assertEquals(11, app.commands().size());
     }
 
     /** Returns the command button names displayed in a launcher tab. */

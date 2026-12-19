@@ -46,9 +46,9 @@ public class LauncherApp extends Application {
     static final String BUTTON_HOVER_STYLE = "-fx-background-color: #4c5052; -fx-text-fill: #ffffff; -fx-font-size: 16px; -fx-padding: 15px; -fx-cursor: hand; -fx-background-radius: 5px;";
     static final String MENU_STYLE = "-fx-base: #3c3f41; -fx-background-color: #3c3f41; -fx-border-color: #4c5052; -fx-border-width: 0 0 1px 0; -fx-font-family: 'Segoe UI', sans-serif; -fx-font-size: 13px;";
     private static final String APP_TITLE = "GPXLab";
-    private static final String GPX_FUNCTIONS_TAB = "GPX Functions";
-    private static final String POI_MANAGEMENT_TAB = "POI Management";
-    private static final String MISC_TAB = "Miscellaneous";
+    private static final String GPX_FUNCTIONS_TAB = "GPX";
+    private static final String POI_MANAGEMENT_TAB = "POI";
+    private static final String MISC_TAB = "Tags";
     private static final String GPX_FUNCTIONS_TOOLTIP = "Tools for cleaning, simplifying, and converting GPX files.";
     private static final String POI_MANAGEMENT_TOOLTIP = "Tools for adding, importing, searching, deduplicating, and managing points of interest.";
     private static final String MISC_TOOLTIP = "Tools for managing POI categories and tags.";
@@ -74,6 +74,9 @@ public class LauncherApp extends Application {
                 new LauncherCommand("GPX Simplifier", "Simplify GPX tracks while preserving their centerline.", SimplifyGPX::display));
         addCommand(GPX_FUNCTIONS_TAB,
                 new LauncherCommand("KML to GPX", "Convert KML files to standard GPX 1.1.", KmlToGpxTask::display));
+        addCommand(GPX_FUNCTIONS_TAB,
+                new LauncherCommand("GPX Editor", "View and edit GPX waypoints, routes, tracks, and metadata.",
+                        GpxEditorTask::display));
         addCommand(POI_MANAGEMENT_TAB,
                 new LauncherCommand("Add POIs to GPX", "Enrich a GPX file by adding points of interest near tracks.", DEFAULT_POI_BADGE,
                         AddPois::display));
