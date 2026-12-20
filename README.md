@@ -37,6 +37,9 @@ Choose **Sanitize GPX**, select a readable file and one or more sanitizers, then
 ### GPX Simplifier
 Choose **GPX Simplifier** to reduce track points using minimum step distance, centerline tolerance, and elevation smoothing settings. Selecting an input suggests a `-simplified.gpx` output; you can change it and confirm before overwriting an existing file. Executed settings are remembered in `.gpxlab`; canceling does not save them.
 
+### GPX Editor
+The GPX Editor saves the selected file directly after the save chooser's overwrite prompt. While editing map coordinates, press **Ctrl-Z** on Windows/Linux or **Cmd-Z** on macOS to undo a move; the editor retains the latest 99 moves by default. Set `GpxEditor.undoLimit` in `.gpxlab` to a nonnegative integer to change the history size; `0` disables map-move undo, and missing or invalid values use the default.
+
 ### POI Repository
 `com.sdcote.gpxlab.data.PointOfInterest` stores latitude, longitude, elevation, name, comment, description, source, and symbol in the `poi` table, along with database creation/modification timestamps and a region value. Each `Entry` exposes its generated database ID and timestamps. Named collections and tags can be assigned to POIs; searches can require all supplied tag names, all supplied collection names, or both, with exact case-sensitive matching. The API also supports coordinate and bounding-box searches, symbol updates, count, and deletion. GPX fields not listed here are not persisted.
 

@@ -1,5 +1,10 @@
 package com.sdcote.gpxlab.ui;
 
+import com.sdcote.gpxlab.ErrorDialog;
+import com.sdcote.gpxlab.AddPois;
+import com.sdcote.gpxlab.GPXLab;
+import com.sdcote.gpxlab.GpxSimplifier;
+import com.sdcote.gpxlab.SimplifyGPX;
 import com.sdcote.gpxlab.editor.GpxDocument;
 import javafx.application.Platform;
 import javafx.beans.property.ReadOnlyStringWrapper;
@@ -8,25 +13,34 @@ import javafx.concurrent.Worker;
 import javafx.geometry.Insets;
 import javafx.geometry.Orientation;
 import javafx.geometry.Pos;
+import javafx.scene.Node;
 import javafx.scene.Scene;
 import javafx.scene.control.Alert;
 import javafx.scene.control.Button;
 import javafx.scene.control.ButtonBar;
 import javafx.scene.control.ButtonType;
+import javafx.scene.control.ContextMenu;
 import javafx.scene.control.Dialog;
 import javafx.scene.control.Label;
+import javafx.scene.control.MenuItem;
 import javafx.scene.control.Tab;
 import javafx.scene.control.TabPane;
 import javafx.scene.control.TableColumn;
-import javafx.scene.control.TableView;
+import javafx.scene.control.TableRow;
 import javafx.scene.control.SplitPane;
+import javafx.scene.control.TableView;
 import javafx.scene.control.TextArea;
 import javafx.scene.control.TextField;
+import javafx.scene.control.TextInputControl;
+import javafx.scene.input.KeyCode;
+import javafx.scene.input.KeyEvent;
+import javafx.scene.input.MouseButton;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.GridPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.Region;
+import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
 import javafx.scene.web.WebView;
 import javafx.stage.FileChooser;
@@ -79,10 +93,15 @@ public final class GpxEditorDialog {
     private final TextField trackName = new TextField();
     private final TextField trackDescription = new TextField();
     private final TextField trackComment = new TextField();
-    private final TextField metadataValue = new TextField();
+    private final TextArea metadataValue = new TextArea();
+    private final GpxDateTimePicker metadataDateTime = new GpxDateTimePicker();
     private final TextArea rawXml = new TextArea();
     private final TabPane tabs = new TabPane();
     private final MapBridge mapBridge = new MapBridge();
+    private Button boundsButton;
+    private Button markersButton;
+    private Button simplifyTrackButton;
+    private Button getWaypointsButton;
     private int selectedWaypoint = -1;
     private int selectedRoute = -1;
     private int selectedRoutePoint = -1;
@@ -94,6 +113,7 @@ public final class GpxEditorDialog {
     private boolean mapReady;
     private boolean resizePending;
     private boolean allowClose;
+    private boolean trackDirectionsEnabled = true;
 
     /** Creates the editor around the requested input path and parsed document. */
     public GpxEditorDialog(Path input, GpxDocument document) {
@@ -129,13 +149,23 @@ public final class GpxEditorDialog {
                 createRawTab());
         tabs.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
         tabs.setStyle(DARK_STYLE);
-        SplitPane content = new SplitPane(mapPanel, tabs);
+        boundsButton = button("Bounds", event -> fitActiveTabBounds());
+        markersButton = button("Toggle Markers", event -> toggleTrackDirections());
+        simplifyTrackButton = button("Simplify Track", event -> simplifySelectedSegment());
+        getWaypointsButton = button("Get Waypoints", event -> getWaypoints());
+        HBox dataActions = actionRow(boundsButton, markersButton, simplifyTrackButton, getWaypointsButton);
+        dataActions.setPadding(new Insets(6, 8, 2, 8));
+        dataActions.setStyle(DARK_STYLE);
+        VBox dataPanel = new VBox(dataActions, tabs);
+        VBox.setVgrow(tabs, Priority.ALWAYS);
+        dataPanel.setStyle(DARK_STYLE);
+        SplitPane content = new SplitPane(mapPanel, dataPanel);
         content.setOrientation(Orientation.HORIZONTAL);
         content.setDividerPositions(0.34);
         content.setStyle(DARK_STYLE);
 
         Button save = button("Save", event -> save());
-        Button cancel = button("Cancel", event -> cancel());
+        Button cancel = button("Dismiss", event -> cancel());
         Region spacer = new Region();
         HBox.setHgrow(spacer, Priority.ALWAYS);
         changeStatus.setStyle("-fx-text-fill: #b8b8b8;");
@@ -146,7 +176,19 @@ public final class GpxEditorDialog {
         BorderPane root = new BorderPane(content);
         root.setBottom(footer);
         root.setStyle(DARK_STYLE);
-        stage.setScene(new Scene(root, 1450, 900));
+        root.getStyleClass().add("gpx-editor");
+        Scene scene = new Scene(root, 1450, 900);
+        ErrorDialog.applyDarkTabStyles(tabs, scene);
+        java.net.URL stylesheet = GpxEditorDialog.class.getResource("/styles/gpx-editor.css");
+        if (stylesheet != null) scene.getStylesheets().add(stylesheet.toExternalForm());
+        updateActionAvailability();
+        root.addEventFilter(KeyEvent.KEY_PRESSED, event -> {
+            if (event.getCode() != KeyCode.Z || (!event.isControlDown() && !event.isMetaDown())
+                    || event.isShiftDown()
+                    || event.getTarget() instanceof TextInputControl) return;
+            if (undoLastMapMove()) event.consume();
+        });
+        stage.setScene(scene);
         stage.setOnCloseRequest(event -> {
             if (!allowClose && !confirmDiscard()) event.consume();
             else allowClose = true;
@@ -166,13 +208,31 @@ public final class GpxEditorDialog {
         waypointComment.setStyle(INPUT_STYLE);
         waypointDescription.setPrefRowCount(4);
         waypointComment.setPrefRowCount(4);
-        Button add = button("Add Waypoint", event -> addWaypoint());
-        Button delete = button("Delete Waypoint", event -> deleteWaypoint());
-        Button edit = button("Edit Waypoint…", event -> editWaypoint());
-        Button center = button("Center", event -> centerSelectedWaypoint());
-        HBox actions = actionRow(add, delete, edit, center);
+        MenuItem zoom = new MenuItem("Zoom");
+        MenuItem add = new MenuItem("Add");
+        MenuItem delete = new MenuItem("Delete");
+        MenuItem edit = new MenuItem("Edit");
+        MenuItem center = new MenuItem("Center");
+        zoom.setOnAction(event -> zoomSelectedWaypoint());
+        add.setOnAction(event -> addWaypoint());
+        delete.setOnAction(event -> deleteWaypoint());
+        edit.setOnAction(event -> editWaypoint());
+        center.setOnAction(event -> centerSelectedWaypoint());
+        ContextMenu waypointMenu = new ContextMenu(zoom, add, delete, edit, center);
+        waypointMenu.setOnShowing(event -> {
+            boolean selected = selectedWaypoint >= 0;
+            zoom.setDisable(!selected);
+            delete.setDisable(!selected);
+            edit.setDisable(!selected);
+            center.setDisable(!selected);
+        });
+        installTableContextMenu(waypointTable, waypointMenu);
+        waypointTable.setOnMouseClicked(event -> {
+            if (event.getButton() == MouseButton.PRIMARY && event.getClickCount() == 2
+                    && waypointTable.getSelectionModel().getSelectedItem() != null) zoomSelectedWaypoint();
+        });
         VBox details = new VBox(6, new Label("Description"), waypointDescription, new Label("Comments"),
-                waypointComment, actions);
+                waypointComment);
         details.setPadding(new Insets(8));
         VBox content = new VBox(6, waypointTable, details);
         VBox.setVgrow(waypointTable, Priority.ALWAYS);
@@ -231,30 +291,69 @@ public final class GpxEditorDialog {
                 column("Time", GpxDocument.TrackPointRow::time), column("Duration", GpxDocument.TrackPointRow::duration),
                 column("Speed", GpxDocument.TrackPointRow::speed), column("Bearing", GpxDocument.TrackPointRow::bearing),
                 column("Name", GpxDocument.TrackPointRow::name));
-        trackName.setPromptText("Track name");
+        trackName.setPromptText("Name");
         trackDescription.setPromptText("Description");
-        trackComment.setPromptText("Comment");
+        trackComment.setPromptText("Comments");
         styleInput(trackName, trackDescription, trackComment);
-        Button addTrack = button("Add Track", event -> addTrack());
-        Button deleteTrack = button("Delete Track", event -> deleteTrack());
-        Button addSegment = button("Add Segment", event -> addSegment());
-        Button deleteSegment = button("Delete Segment", event -> deleteSegment());
-        Button zoomSegment = button("Zoom Segment", event -> zoomSelectedSegment());
-        Button addPoint = button("Add Point", event -> addTrackPoint());
-        Button deletePoint = button("Delete Point", event -> deleteTrackPoint());
-        Button editPoint = button("Edit Point…", event -> editTrackPoint());
-        Button centerPoint = button("Center", event -> centerSelectedTrackPoint());
-        Button zoomPoint = button("Zoom", event -> zoomSelectedTrackPoint());
+        MenuItem addTrack = new MenuItem("Add");
+        MenuItem deleteTrack = new MenuItem("Delete");
+        MenuItem zoomTrack = new MenuItem("Zoom");
+        addTrack.setOnAction(event -> addTrack());
+        deleteTrack.setOnAction(event -> deleteTrack());
+        zoomTrack.setOnAction(event -> zoomSelectedTrack());
+        ContextMenu trackMenu = new ContextMenu(addTrack, deleteTrack, zoomTrack);
+        trackMenu.setOnShowing(event -> {
+            deleteTrack.setDisable(selectedTrack < 0);
+            zoomTrack.setDisable(selectedTrack < 0);
+        });
+        installTableContextMenu(trackTable, trackMenu);
 
-        VBox trackProperties = new VBox(5, trackName, trackDescription, trackComment,
-                actionRow(addTrack, deleteTrack));
+        MenuItem addSegment = new MenuItem("Add Segment");
+        MenuItem deleteSegment = new MenuItem("Delete Segment");
+        MenuItem zoomSegment = new MenuItem("Zoom Segment");
+        addSegment.setOnAction(event -> addSegment());
+        deleteSegment.setOnAction(event -> deleteSegment());
+        zoomSegment.setOnAction(event -> zoomSelectedSegment());
+        ContextMenu segmentMenu = new ContextMenu(addSegment, deleteSegment, zoomSegment);
+        segmentMenu.setOnShowing(event -> {
+            addSegment.setDisable(selectedTrack < 0);
+            deleteSegment.setDisable(selectedSegment < 0);
+            zoomSegment.setDisable(selectedSegment < 0);
+        });
+        installTableContextMenu(segmentTable, segmentMenu);
+
+        MenuItem addPoint = new MenuItem("Add");
+        MenuItem deletePoint = new MenuItem("Delete");
+        MenuItem editPoint = new MenuItem("Edit");
+        MenuItem centerPoint = new MenuItem("Center");
+        MenuItem zoomPoint = new MenuItem("Zoom");
+        addPoint.setOnAction(event -> addTrackPoint());
+        deletePoint.setOnAction(event -> deleteTrackPoint());
+        editPoint.setOnAction(event -> editTrackPoint());
+        centerPoint.setOnAction(event -> centerSelectedTrackPoint());
+        zoomPoint.setOnAction(event -> zoomSelectedTrackPoint());
+        ContextMenu trackPointMenu = new ContextMenu(addPoint, deletePoint, editPoint, centerPoint, zoomPoint);
+        trackPointMenu.setOnShowing(event -> {
+            boolean hasSegment = selectedTrack >= 0 && selectedSegment >= 0;
+            boolean hasPoint = hasSegment && selectedTrackPoint >= 0;
+            addPoint.setDisable(!hasSegment);
+            deletePoint.setDisable(!hasPoint);
+            editPoint.setDisable(!hasPoint);
+            centerPoint.setDisable(!hasPoint);
+            zoomPoint.setDisable(!hasPoint);
+        });
+        installTableContextMenu(trackPointTable, trackPointMenu);
+        trackPointTable.setOnMouseClicked(event -> {
+            if (event.getButton() == MouseButton.PRIMARY && event.getClickCount() == 2
+                    && trackPointTable.getSelectionModel().getSelectedItem() != null) zoomSelectedTrackPoint();
+        });
+
+        VBox trackProperties = new VBox(5, trackName, trackDescription, trackComment);
         VBox trackPanel = new VBox(5, trackTable, trackProperties);
         VBox.setVgrow(trackTable, Priority.ALWAYS);
-        HBox segmentActions = actionRow(addSegment, deleteSegment, zoomSegment);
-        VBox segmentPanel = new VBox(5, new Label("Track Segments"), segmentTable, segmentActions);
+        VBox segmentPanel = new VBox(5, new Label("Track Segments"), segmentTable);
         VBox.setVgrow(segmentTable, Priority.ALWAYS);
-        HBox pointActions = actionRow(addPoint, deletePoint, editPoint, centerPoint, zoomPoint);
-        VBox pointPanel = new VBox(5, new Label("Track Points"), trackPointTable, pointActions);
+        VBox pointPanel = new VBox(5, new Label("Track Points"), trackPointTable);
         VBox.setVgrow(trackPointTable, Priority.ALWAYS);
         VBox content = new VBox(8, trackPanel, segmentPanel, pointPanel);
         VBox.setVgrow(trackPanel, Priority.ALWAYS);
@@ -266,12 +365,31 @@ public final class GpxEditorDialog {
 
     /** Creates the editable GPX metadata table and selected-value editor. */
     private Tab createInfoTab() {
-        configureTable(metadataTable, column("Name", GpxDocument.MetadataField::name),
-                column("Value", GpxDocument.MetadataField::value));
+        TableColumn<GpxDocument.MetadataField, String> name = column("Name", GpxDocument.MetadataField::name);
+        name.setPrefWidth(185);
+        name.setMinWidth(185);
+        name.setResizable(false);
+        TableColumn<GpxDocument.MetadataField, String> value = column("Value", GpxDocument.MetadataField::value);
+        metadataTable.getColumns().setAll(name, value);
+        metadataTable.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
+        metadataTable.setStyle("-fx-control-inner-background: #292929; -fx-text-fill: #ffffff; " +
+                "-fx-background-color: #292929; -fx-table-cell-border-color: #3c3f41;");
+        metadataTable.setPlaceholder(new Label("No data"));
+        metadataTable.setPrefHeight(220);
         metadataValue.setPromptText("Select a metadata field to edit its value");
         metadataValue.setStyle(INPUT_STYLE);
-        VBox content = new VBox(8, metadataTable, metadataValue);
-        VBox.setVgrow(metadataTable, Priority.ALWAYS);
+        metadataValue.setWrapText(true);
+        metadataValue.setPrefRowCount(8);
+        metadataValue.setDisable(true);
+        metadataDateTime.setVisible(false);
+        metadataDateTime.setManaged(false);
+        StackPane valueEditor = new StackPane(metadataValue, metadataDateTime);
+        valueEditor.setMinHeight(150);
+        SplitPane content = new SplitPane(metadataTable, valueEditor);
+        content.setOrientation(Orientation.VERTICAL);
+        content.setDividerPositions(0.5);
+        content.setStyle(DARK_STYLE);
+        VBox.setVgrow(content, Priority.ALWAYS);
         content.setPadding(new Insets(8));
         return tab("Info", content);
     }
@@ -314,6 +432,7 @@ public final class GpxEditorDialog {
             selectedSegment = -1;
             selectedTrackPoint = -1;
             refreshSegments(-1);
+            updateActionAvailability();
             updateMap(false);
         });
         segmentTable.getSelectionModel().selectedItemProperty().addListener((observable, oldValue, row) -> {
@@ -321,6 +440,7 @@ public final class GpxEditorDialog {
             selectedSegment = row == null ? -1 : row.index();
             selectedTrackPoint = -1;
             refreshTrackPoints(-1);
+            updateActionAvailability();
             updateMap(false);
         });
         trackPointTable.getSelectionModel().selectedItemProperty().addListener((observable, oldValue, row) -> {
@@ -331,10 +451,7 @@ public final class GpxEditorDialog {
         metadataTable.getSelectionModel().selectedItemProperty().addListener((observable, oldValue, row) -> {
             if (updatingControls) return;
             selectedMetadata = row == null ? "" : row.name();
-            updatingControls = true;
-            metadataValue.setText(row == null ? "" : row.value());
-            metadataValue.setDisable(row == null);
-            updatingControls = false;
+            displayMetadataValue(row);
         });
         waypointDescription.textProperty().addListener((observable, oldValue, value) -> updateWaypointText());
         waypointComment.textProperty().addListener((observable, oldValue, value) -> updateWaypointText());
@@ -342,8 +459,12 @@ public final class GpxEditorDialog {
         trackDescription.textProperty().addListener((observable, oldValue, value) -> updateTrackText());
         trackComment.textProperty().addListener((observable, oldValue, value) -> updateTrackText());
         metadataValue.textProperty().addListener((observable, oldValue, value) -> updateMetadataValue(value));
+        metadataDateTime.setOnValueChanged(this::updateMetadataDateTime);
         tabs.getSelectionModel().selectedItemProperty().addListener((observable, oldTab, newTab) -> {
             if (newTab != null && "Data".equals(newTab.getText())) refreshRawXml();
+            if (boundsButton != null) boundsButton.setDisable(newTab == null ||
+                    "Info".equals(newTab.getText()) || "Data".equals(newTab.getText()));
+            updateActionAvailability();
             updateMap(false);
         });
         mapView.widthProperty().addListener((observable, oldValue, newValue) -> requestMapResize());
@@ -453,13 +574,22 @@ public final class GpxEditorDialog {
         for (int i = 0; i < rows.size(); i++) if (rows.get(i).name().equals(selected)) index = i;
         selectRows(metadataTable, rows, index);
         selectedMetadata = index < 0 ? "" : rows.get(index).name();
-        if (index >= 0) {
-            metadataValue.setText(rows.get(index).value());
-            metadataValue.setDisable(false);
-        } else {
-            metadataValue.clear();
-            metadataValue.setDisable(true);
-        }
+        displayMetadataValue(index >= 0 ? rows.get(index) : null);
+    }
+
+    /** Loads the selected metadata value into its text or date-time editor. */
+    private void displayMetadataValue(GpxDocument.MetadataField row) {
+        updatingControls = true;
+        boolean dateTime = row != null && isDateTimeField(row.name());
+        metadataValue.setText(row == null ? "" : row.value());
+        metadataValue.setDisable(row == null || dateTime);
+        metadataValue.setVisible(!dateTime);
+        metadataValue.setManaged(!dateTime);
+        metadataDateTime.setValue(dateTime ? row.value() : "");
+        metadataDateTime.setDisable(!dateTime);
+        metadataDateTime.setVisible(dateTime);
+        metadataDateTime.setManaged(dateTime);
+        updatingControls = false;
     }
 
     /** Replaces a table's items and changes its selection without running intermediate listeners. */
@@ -524,7 +654,25 @@ public final class GpxEditorDialog {
 
     /** Writes the selected metadata value after a user edit. */
     private void updateMetadataValue(String value) {
+        if (updatingControls || selectedMetadata.isEmpty() || isDateTimeField(selectedMetadata)) return;
+        document.setMetadataValue(selectedMetadata, value);
+        List<GpxDocument.MetadataField> fields = document.metadata();
+        for (int i = 0; i < fields.size(); i++) {
+            if (selectedMetadata.equals(fields.get(i).name())) {
+                updatingControls = true;
+                metadataTable.getItems().set(i, fields.get(i));
+                updatingControls = false;
+                break;
+            }
+        }
+        updateChangeState();
+    }
+
+    /** Writes a valid timestamp selected in the metadata date-time control. */
+    private void updateMetadataDateTime() {
         if (updatingControls || selectedMetadata.isEmpty()) return;
+        String value = metadataDateTime.getValue();
+        if (value == null) return;
         document.setMetadataValue(selectedMetadata, value);
         List<GpxDocument.MetadataField> fields = document.metadata();
         for (int i = 0; i < fields.size(); i++) {
@@ -653,6 +801,16 @@ public final class GpxEditorDialog {
         }
     }
 
+    /** Zooms the map to include every point in the selected track. */
+    private void zoomSelectedTrack() {
+        if (selectedTrack < 0) return;
+        String prefix = "T" + selectedTrack + "-";
+        List<GpxDocument.MapPoint> points = document.trackMapLines().stream()
+                .filter(line -> !line.isEmpty() && line.getFirst().id().startsWith(prefix))
+                .flatMap(List::stream).toList();
+        fitMap(points);
+    }
+
     /** Adds a track point after the selected point or at the end of the current segment. */
     private void addTrackPoint() {
         if (selectedTrack < 0 || selectedSegment < 0) return;
@@ -688,7 +846,8 @@ public final class GpxEditorDialog {
         int track = selectedTrack;
         int segment = selectedSegment;
         int point = selectedTrackPoint;
-        showPointEditor("Edit Track Point", document.trackPointFields(track, segment, point)).ifPresent(fields -> {
+        showPointEditor("Edit Track Point", document.trackPointFields(track, segment, point),
+                java.time.ZoneId.systemDefault()).ifPresent(fields -> {
             try {
                 document.setTrackPointFields(track, segment, point, fields);
                 refreshTrackPoints(point);
@@ -713,8 +872,25 @@ public final class GpxEditorDialog {
         }
     }
 
+    /** Zooms the map in on the selected waypoint and opens its detail popup. */
+    private void zoomSelectedWaypoint() {
+        if (selectedWaypoint >= 0) centerMap("W" + selectedWaypoint, 17, true);
+    }
+
     /** Creates a modal dialog containing all standard GPX point attributes and child values. */
     private java.util.Optional<Map<String, String>> showPointEditor(String title, Map<String, String> initial) {
+        return showPointEditor(title, initial, null);
+    }
+
+    /** Creates a point editor with an optional local zone for editing track-point timestamps.
+     *
+     * @param title dialog title
+     * @param initial initial GPX field values
+     * @param localTimeZone local display zone, or null to retain the source timestamp's offset
+     * @return edited fields, or empty when the dialog is cancelled
+     */
+    private java.util.Optional<Map<String, String>> showPointEditor(String title, Map<String, String> initial,
+                                                                      java.time.ZoneId localTimeZone) {
         Dialog<Map<String, String>> dialog = new Dialog<>();
         dialog.initOwner(stage);
         dialog.setTitle(title);
@@ -725,13 +901,21 @@ public final class GpxEditorDialog {
         grid.setHgap(10);
         grid.setVgap(7);
         grid.setPadding(new Insets(12));
-        Map<String, TextField> fields = new LinkedHashMap<>();
+        Map<String, Node> fields = new LinkedHashMap<>();
         for (int i = 0; i < POINT_FIELDS.size(); i++) {
             String name = POINT_FIELDS.get(i);
             Label label = new Label(POINT_LABELS.get(name));
             label.setStyle("-fx-text-fill: #ffffff;");
-            TextField field = new TextField(initial.getOrDefault(name, ""));
-            field.setStyle(INPUT_STYLE);
+            Node field;
+            if (isDateTimeField(name)) {
+                GpxDateTimePicker dateTimePicker = new GpxDateTimePicker(localTimeZone);
+                dateTimePicker.setValue(initial.getOrDefault(name, ""));
+                field = dateTimePicker;
+            } else {
+                TextField textField = new TextField(initial.getOrDefault(name, ""));
+                textField.setStyle(INPUT_STYLE);
+                field = textField;
+            }
             fields.put(name, field);
             grid.add(label, 0, i);
             grid.add(field, 1, i);
@@ -739,7 +923,13 @@ public final class GpxEditorDialog {
         dialog.getDialogPane().setContent(grid);
         dialog.getDialogPane().lookupButton(apply).addEventFilter(javafx.event.ActionEvent.ACTION, event -> {
             try {
-                validateCoordinates(fields.get("lat").getText(), fields.get("lon").getText());
+                validateCoordinates(((TextField) fields.get("lat")).getText(),
+                        ((TextField) fields.get("lon")).getText());
+                if (fields.get("time") instanceof GpxDateTimePicker dateTimePicker
+                        && dateTimePicker.getValue() == null) {
+                    showError("Invalid time", "Enter a complete date and time value.");
+                    event.consume();
+                }
             } catch (IllegalArgumentException exception) {
                 showError("Invalid coordinates", exception.getMessage());
                 event.consume();
@@ -748,7 +938,8 @@ public final class GpxEditorDialog {
         dialog.setResultConverter(button -> {
             if (button != apply) return null;
             Map<String, String> values = new LinkedHashMap<>();
-            fields.forEach((name, field) -> values.put(name, field.getText()));
+            fields.forEach((name, field) -> values.put(name, field instanceof TextField textField
+                    ? textField.getText() : ((GpxDateTimePicker) field).getValue()));
             return values;
         });
         return dialog.showAndWait();
@@ -782,7 +973,6 @@ public final class GpxEditorDialog {
         File selected = chooser.showSaveDialog(stage);
         if (selected == null) return;
         Path destination = selected.toPath();
-        if (!confirmOverwrite(destination)) return;
         try {
             document.save(destination);
             stage.close();
@@ -791,17 +981,6 @@ public final class GpxEditorDialog {
         }
     }
 
-    /** Requests explicit approval before replacing an existing save destination. */
-    private boolean confirmOverwrite(Path destination) {
-        if (!java.nio.file.Files.exists(destination)) return true;
-        ButtonType overwrite = new ButtonType("Overwrite", ButtonBar.ButtonData.OK_DONE);
-        Alert alert = new Alert(Alert.AlertType.CONFIRMATION, "Replace the existing file?", overwrite,
-                ButtonType.CANCEL);
-        alert.initOwner(stage);
-        alert.setTitle("Confirm overwrite");
-        alert.setHeaderText(destination.getFileName() == null ? destination.toString() : destination.getFileName().toString());
-        return alert.showAndWait().orElse(ButtonType.CANCEL) == overwrite;
-    }
 
     /** Cancels editing, prompting before closing when the in-memory GPX document has changes. */
     private void cancel() {
@@ -848,6 +1027,16 @@ public final class GpxEditorDialog {
         updateMap(false);
     }
 
+    /** Undoes the most recent valid map coordinate move and refreshes the editor views.
+     *
+     * @return true when a move was undone, or false when the history has no eligible move
+     */
+    private boolean undoLastMapMove() {
+        if (!document.undoLastMapPointMove()) return false;
+        updateAfterEdit();
+        return true;
+    }
+
     /** Updates the window title and change indicator from the current document state. */
     private void updateChangeState() {
         changeStatus.setText(document.hasChanges() ? "Modified" : "No unsaved changes");
@@ -859,10 +1048,95 @@ public final class GpxEditorDialog {
     /** Rebuilds the read-only raw XML display from the current GPX model. */
     private void refreshRawXml() {
         try {
-            rawXml.setText(document.toXml());
+            rawXml.setText(String.join(System.lineSeparator(), document.toXml().lines()
+                    .filter(line -> !line.isBlank()).toList()));
         } catch (IOException exception) {
             rawXml.setText("Could not serialize the current GPX document: " + exception.getMessage());
         }
+    }
+
+    /** Fits map bounds around every feature represented by the active data tab. */
+    private void fitActiveTabBounds() {
+        fitMap(activeMapPoints(activeMapLines()));
+    }
+
+    /** Toggles directional track icons between arrows and simple points. */
+    private void toggleTrackDirections() {
+        trackDirectionsEnabled = !trackDirectionsEnabled;
+        if (mapReady) mapView.getEngine().executeScript("setTrackDirectionsVisible(" + trackDirectionsEnabled + ")");
+    }
+
+    /** Opens the simplifier settings and applies them to the currently selected track segment. */
+    private void simplifySelectedSegment() {
+        if (selectedTrack < 0 || selectedSegment < 0) return;
+        SimplifyGPX.Settings remembered = SimplifyGPX.loadSettings(GPXLab.CONFIG);
+        SimplifyParametersDialog dialog = new SimplifyParametersDialog(stage, remembered.config());
+        dialog.showAndWait().ifPresent(parameters -> {
+            if (GPXLab.CONFIG != null) {
+                SimplifyGPX.saveSettings(GPXLab.CONFIG, new SimplifyGPX.Settings(remembered.input(),
+                        remembered.output(), parameters.config()));
+                GPXLab.saveConfig();
+            }
+            try {
+                document.simplifyTrackSegment(selectedTrack, selectedSegment, parameters.config());
+                refreshTrackPoints(-1);
+                refreshSegments(selectedSegment);
+                updateAfterEdit();
+            } catch (RuntimeException exception) {
+                showError("Could not simplify track", exception.getMessage());
+            }
+        });
+    }
+
+    /** Opens POI source parameters and queries against the open model without file import or export. */
+    private void getWaypoints() {
+        AddPoisParametersDialog dialog = new AddPoisParametersDialog(stage, AddPois.sourceNames(), null,
+                AddPois.DEFAULT_MARGIN_KILOMETERS, false, AddPois.DEFAULT_CACHE_POIS);
+        dialog.showAndWait().ifPresent(this::retrieveWaypoints);
+    }
+
+    /** Retrieves POIs in a worker thread, then merges them into the current GPX model on the JavaFX thread. */
+    private void retrieveWaypoints(AddPoisParametersDialog.Parameters parameters) {
+        List<io.jenetics.jpx.WayPoint> trackPoints;
+        try {
+            trackPoints = document.trackPointWaypoints();
+        } catch (RuntimeException exception) {
+            showError("Could not get waypoints", exception.getMessage());
+            return;
+        }
+        mapStatus.setText("Searching for points of interest…");
+        Thread worker = new Thread(() -> {
+            try {
+                List<io.jenetics.jpx.WayPoint> points = AddPois.retrieveWaypoints(trackPoints,
+                        parameters.margin(), parameters.addAnonymous(), parameters.cachePois(),
+                        parameters.sourceNames(), (progress, message) -> Platform.runLater(() -> mapStatus.setText(message)));
+                Platform.runLater(() -> {
+                    int added = document.addPoiWaypoints(points);
+                    updateAfterEdit();
+                    mapStatus.setText("Added " + added + " waypoint" + (added == 1 ? "" : "s"));
+                });
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
+                Platform.runLater(() -> showError("Could not get waypoints", "The POI search was interrupted."));
+            } catch (Exception exception) {
+                Platform.runLater(() -> showError("Could not get waypoints", exception.getMessage()));
+            }
+        }, "gpx-editor-add-pois");
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    /** Enables track actions only when their required tab and selection are active. */
+    private void updateActionAvailability() {
+        if (simplifyTrackButton == null) return;
+        String tab = tabs.getSelectionModel().getSelectedItem() == null ? "" :
+                tabs.getSelectionModel().getSelectedItem().getText();
+        simplifyTrackButton.setDisable(!"Tracks".equals(tab) || selectedTrack < 0 || selectedSegment < 0);
+    }
+
+    /** Identifies GPX metadata and point fields that contain ISO date-time values. */
+    private static boolean isDateTimeField(String name) {
+        return "Date".equals(name) || "time".equals(name);
     }
 
     /** Updates Leaflet with the feature set selected by the current data tab. */
@@ -912,7 +1186,8 @@ public final class GpxEditorDialog {
             json.append("{\"id\":\"").append(jsonEscape(point.id())).append("\",\"type\":\"")
                     .append(jsonEscape(point.type())).append("\",\"label\":\"")
                     .append(jsonEscape(point.label())).append("\",\"lat\":").append(point.latitude())
-                    .append(",\"lon\":").append(point.longitude()).append(",\"draggable\":")
+                    .append(",\"lon\":").append(point.longitude()).append(",\"elevation\":\"")
+                    .append(jsonEscape(point.elevation())).append("\",\"draggable\":")
                     .append(point.draggable()).append('}');
         }
         json.append("],\"lines\":[");
@@ -984,6 +1259,29 @@ public final class GpxEditorDialog {
         return document.waypointMapPoints();
     }
 
+    /** Installs a table context menu and selects the row under the pointer before it opens. */
+    private <T> void installTableContextMenu(TableView<T> table, ContextMenu menu) {
+        table.setContextMenu(menu);
+        table.setOnContextMenuRequested(event -> {
+            TableRow<?> row = tableRow(event.getTarget() instanceof Node target ? target : null);
+            if (row != null && !row.isEmpty() && row.getIndex() >= 0 && row.getIndex() < table.getItems().size()) {
+                table.getSelectionModel().select(row.getIndex());
+            } else {
+                table.getSelectionModel().clearSelection();
+            }
+        });
+    }
+
+    /** Finds the table row containing a pointer target, if one is present. */
+    private static TableRow<?> tableRow(Node target) {
+        Node current = target;
+        while (current != null) {
+            if (current instanceof TableRow<?> row) return row;
+            current = current.getParent();
+        }
+        return null;
+    }
+
     /** Schedules a single Leaflet resize after the map panel's dimensions change. */
     private void requestMapResize() {
         if (resizePending || !mapReady) return;
@@ -999,19 +1297,26 @@ public final class GpxEditorDialog {
         if (id.startsWith("W")) {
             int index = parseIdIndex(id.substring(1));
             tabs.getSelectionModel().select(0);
-            waypointTable.getSelectionModel().select(index);
+            selectAndReveal(waypointTable, index);
         } else if (id.startsWith("R")) {
             int[] indices = parseIdParts(id.substring(1), 2);
             tabs.getSelectionModel().select(1);
-            routeTable.getSelectionModel().select(indices[0]);
-            routePointTable.getSelectionModel().select(indices[1]);
+            selectAndReveal(routeTable, indices[0]);
+            selectAndReveal(routePointTable, indices[1]);
         } else if (id.startsWith("T")) {
             int[] indices = parseIdParts(id.substring(1), 3);
             tabs.getSelectionModel().select(2);
-            trackTable.getSelectionModel().select(indices[0]);
-            segmentTable.getSelectionModel().select(indices[1]);
-            trackPointTable.getSelectionModel().select(indices[2]);
+            selectAndReveal(trackTable, indices[0]);
+            selectAndReveal(segmentTable, indices[1]);
+            selectAndReveal(trackPointTable, indices[2]);
         }
+    }
+
+    /** Selects a valid table row and scrolls it into view. */
+    private static <T> void selectAndReveal(TableView<T> table, int index) {
+        if (index < 0 || index >= table.getItems().size()) return;
+        table.getSelectionModel().select(index);
+        table.scrollTo(index);
     }
 
     /** Parses a single non-negative decimal index from a map marker identifier. */
@@ -1028,20 +1333,26 @@ public final class GpxEditorDialog {
         return indices;
     }
 
-    /** Opens the matching point editor when a user double-clicks a map marker. */
-    private void editMapPoint(String id) {
+    /** Selects a map feature and zooms to it when its marker is double-clicked. */
+    private void zoomMapPoint(String id) {
         if (id.startsWith("W")) {
             int index = parseIdIndex(id.substring(1));
             tabs.getSelectionModel().select(0);
-            waypointTable.getSelectionModel().select(index);
-            editWaypoint();
+            selectAndReveal(waypointTable, index);
+            zoomSelectedWaypoint();
+        } else if (id.startsWith("R")) {
+            int[] indices = parseIdParts(id.substring(1), 2);
+            tabs.getSelectionModel().select(1);
+            selectAndReveal(routeTable, indices[0]);
+            selectAndReveal(routePointTable, indices[1]);
+            centerMap(id, 18, true);
         } else if (id.startsWith("T")) {
             int[] indices = parseIdParts(id.substring(1), 3);
             tabs.getSelectionModel().select(2);
-            trackTable.getSelectionModel().select(indices[0]);
-            segmentTable.getSelectionModel().select(indices[1]);
-            trackPointTable.getSelectionModel().select(indices[2]);
-            editTrackPoint();
+            selectAndReveal(trackTable, indices[0]);
+            selectAndReveal(segmentTable, indices[1]);
+            selectAndReveal(trackPointTable, indices[2]);
+            zoomSelectedTrackPoint();
         }
     }
 
@@ -1168,7 +1479,7 @@ public final class GpxEditorDialog {
     }
 
     /** Installs the JavaScript callbacks used by the Leaflet map page. */
-    private final class MapBridge {
+    public final class MapBridge {
         /** Selects a corresponding table row and updates the map footer. */
         public void onMapPointSelected(String id, String label, double latitude, double longitude) {
             Platform.runLater(() -> {
@@ -1186,9 +1497,9 @@ public final class GpxEditorDialog {
             Platform.runLater(() -> moveMapPoint(id, latitude, longitude));
         }
 
-        /** Opens the point editor when a map marker is double-clicked. */
-        public void onMapPointEditRequested(String id) {
-            Platform.runLater(() -> editMapPoint(id));
+        /** Selects the associated row and zooms to a map marker after a double-click. */
+        public void onMapPointZoomRequested(String id) {
+            Platform.runLater(() -> zoomMapPoint(id));
         }
 
         /** Displays the selected feature's name and coordinates in the map footer. */

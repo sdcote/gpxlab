@@ -81,6 +81,36 @@ class AddPoisTest {
         assertTrue(bounds.get().west() < 20 && bounds.get().east() > 20.1);
     }
 
+    /** Verifies POIs can be queried from in-memory track geometry without importing or exporting files. */
+    @Test
+    void retrievesWaypointsFromCurrentTrackGeometry(@TempDir Path dir) throws Exception {
+        AtomicBoolean closed = new AtomicBoolean();
+        AtomicReference<BoundingBox> bounds = new AtomicReference<>();
+        PoiSource source = new PoiSource() {
+            @Override
+            public List<Poi> query(BoundingBox searchBounds) {
+                bounds.set(searchBounds);
+                return List.of(new Poi("node", 1, 10.05, 20.05, Map.of("name", "Cafe")),
+                        new Poi("node", 2, 10.06, 20.06, Map.of()));
+            }
+
+            @Override
+            public void close() {
+                closed.set(true);
+            }
+        };
+        List<WayPoint> trackPoints = GPX.read(writeTrack(dir)).tracks().flatMap(track -> track.segments())
+                .flatMap(segment -> segment.points()).toList();
+
+        List<WayPoint> result = AddPois.queryWaypoints(trackPoints, 1.5, false, false,
+                List.of(() -> source), (progress, message) -> { });
+
+        assertTrue(closed.get());
+        assertEquals(List.of("Cafe"), result.stream().map(point -> point.getName().orElse("")).toList());
+        assertTrue(bounds.get().south() < 10 && bounds.get().north() > 10.1);
+        assertTrue(bounds.get().west() < 20 && bounds.get().east() > 20.1);
+    }
+
     /**
      * Verifies source failures preserve the old destination and close the source.
      *
@@ -103,6 +133,13 @@ class AddPoisTest {
         assertThrows(IllegalArgumentException.class, () -> AddPois.execute(input, input, true, 1.5,
                 List.of(() -> source), (p, s) -> {}));
         assertEquals(TRACK, Files.readString(input));
+    }
+
+    /** Writes the fixture used by an in-memory GPX geometry test. */
+    private static Path writeTrack(Path directory) throws IOException {
+        Path input = directory.resolve("in-memory.gpx");
+        Files.writeString(input, TRACK);
+        return input;
     }
 
     /**

@@ -42,7 +42,7 @@ class PointOfInterestTest {
      */
     @BeforeEach
     void configureDatabase() {
-        PointOfInterest.setDatabasePath(temporaryDirectory.resolve("poi-inventory"));
+        PointOfInterest.setDatabasePath(temporaryDirectory.resolve("poi-inventory"), false);
     }
 
     /**
@@ -56,6 +56,7 @@ class PointOfInterestTest {
     /** Verifies generated IDs, duplicate-coordinate lookup, and coordinate-based acquisition upserts. */
     @Test
     void insertsGeneratedIdsAndUpsertsByCoordinates() {
+        PointOfInterest.setDatabasePath(temporaryDirectory.resolve("poi-inventory"));
         Entry first = PointOfInterest.insert(waypoint(43.1, -79.9, "Café 猫"));
         Entry duplicateCoordinates = PointOfInterest.insert(waypoint(43.1, -79.9, "Second record"));
 
@@ -205,8 +206,7 @@ class PointOfInterestTest {
     @Test
     void rollsBackWaypointUpdateWhenAConstraintFails() throws Exception {
         Entry original = PointOfInterest.insert(waypoint(10, 20, "Kept"));
-        String databaseUrl = "jdbc:h2:file:" + temporaryDirectory.resolve("poi-inventory").toAbsolutePath()
-                + ";AUTO_SERVER=TRUE";
+        String databaseUrl = "jdbc:h2:file:" + temporaryDirectory.resolve("poi-inventory").toAbsolutePath();
         try (var connection = DriverManager.getConnection(databaseUrl, "sa", "");
              var statement = connection.createStatement()) {
             statement.execute("ALTER TABLE poi ADD CONSTRAINT reject_blocked_name "
@@ -1427,6 +1427,6 @@ class PointOfInterestTest {
      * @return database URL matching the configured test path
      */
     private String databaseUrl() {
-        return "jdbc:h2:file:" + temporaryDirectory.resolve("poi-inventory").toAbsolutePath() + ";AUTO_SERVER=TRUE";
+        return "jdbc:h2:file:" + temporaryDirectory.resolve("poi-inventory").toAbsolutePath();
     }
 }

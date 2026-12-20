@@ -30,8 +30,8 @@ public final class GpxEditorParametersDialog extends Dialog<GpxEditorTask.Parame
         if (owner != null) initOwner(owner);
         setTitle("GPX Editor");
         getDialogPane().setStyle("-fx-background-color: #2b2b2b;");
-        ButtonType execute = new ButtonType("Execute", ButtonBar.ButtonData.OK_DONE);
-        getDialogPane().getButtonTypes().addAll(execute, ButtonType.CANCEL);
+        ButtonType open = new ButtonType("Open", ButtonBar.ButtonData.OK_DONE);
+        getDialogPane().getButtonTypes().addAll(open, ButtonType.CANCEL);
 
         Label inputLabel = new Label("GPX file:");
         inputLabel.setStyle(LABEL_STYLE);
@@ -63,7 +63,7 @@ public final class GpxEditorParametersDialog extends Dialog<GpxEditorTask.Parame
         content.setPrefWidth(500);
         getDialogPane().setContent(content);
 
-        getDialogPane().lookupButton(execute).addEventFilter(javafx.event.ActionEvent.ACTION, event -> {
+        getDialogPane().lookupButton(open).addEventFilter(javafx.event.ActionEvent.ACTION, event -> {
             try {
                 Path input = Path.of(inputField.getText().strip()).toAbsolutePath().normalize();
                 if (inputField.getText().isBlank() || !Files.isRegularFile(input) || !Files.isReadable(input)) {
@@ -75,7 +75,7 @@ public final class GpxEditorParametersDialog extends Dialog<GpxEditorTask.Parame
                 event.consume();
             }
         });
-        setResultConverter(button -> button == execute
+        setResultConverter(button -> button == open
                 ? new GpxEditorTask.Parameters(Path.of(inputField.getText().strip()).toAbsolutePath().normalize())
                 : null);
     }

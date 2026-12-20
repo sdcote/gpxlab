@@ -2,11 +2,13 @@ package com.sdcote.gpxlab.editor;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import io.jenetics.jpx.WayPoint;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -63,6 +65,65 @@ class GpxDocumentTest {
         assertTrue(xml.contains("track extension"));
         assertTrue(xml.contains("<vendor:track>keep</vendor:track>"));
         assertTrue(xml.contains("updated description"));
+    }
+
+    /** Verifies modification status follows the current values rather than whether setters were called. */
+    @Test
+    void reportsUnmodifiedAfterRestoringLoadedOrSavedValues(@TempDir Path directory) throws Exception {
+        GpxDocument document = readSample(directory);
+        document.setWaypointText(0, "Changed", "old description", "old comment");
+        assertTrue(document.hasChanges());
+        document.setWaypointText(0, "Start", "old description", "old comment");
+        assertFalse(document.hasChanges());
+
+        document.setMapPointPosition("W0", 40.5, -78.5);
+        assertTrue(document.hasChanges());
+        assertTrue(document.undoLastMapPointMove());
+        assertFalse(document.hasChanges());
+
+        document.setWaypointText(0, "Saved name", "old description", "old comment");
+        document.save(directory.resolve("saved.gpx"));
+        assertFalse(document.hasChanges());
+        document.setWaypointText(0, "Start", "old description", "old comment");
+        assertTrue(document.hasChanges());
+        document.setWaypointText(0, "Saved name", "old description", "old comment");
+        assertFalse(document.hasChanges());
+    }
+
+    /** Verifies simplification changes only the requested track segment and retains surrounding XML. */
+    @Test
+    void simplifiesOnlySelectedTrackSegment(@TempDir Path directory) throws Exception {
+        Path path = directory.resolve("segments.gpx");
+        Files.writeString(path, """
+                <gpx xmlns="http://www.topografix.com/GPX/1/1" version="1.1" creator="test">
+                  <wpt lat="2" lon="2"><name>Keep</name></wpt>
+                  <trk><name>First</name>
+                    <trkseg><trkpt lat="0" lon="0"/><trkpt lat="0" lon="0.0001"/><trkpt lat="0" lon="0.0002"/></trkseg>
+                    <trkseg><trkpt lat="1" lon="1"/><trkpt lat="1.001" lon="1.001"/></trkseg>
+                  </trk>
+                </gpx>
+                """);
+        GpxDocument document = GpxDocument.read(path);
+
+        document.simplifyTrackSegment(0, 0, new com.sdcote.gpxlab.GpxSimplifier.SimplificationConfig(0, 100, 0));
+
+        assertEquals(2, document.trackPoints(0, 0).size());
+        assertEquals(2, document.trackPoints(0, 1).size());
+        assertEquals("Keep", document.waypoints().getFirst().name());
+        assertTrue(document.hasChanges());
+    }
+
+    /** Verifies repeated POI results are deduplicated by name and coordinates. */
+    @Test
+    void addsPoiWaypointsIdempotently(@TempDir Path directory) throws Exception {
+        GpxDocument document = readSample(directory);
+        WayPoint duplicate = WayPoint.builder().lat(40).lon(-78).name("Start").build();
+        WayPoint poi = WayPoint.builder().lat(41).lon(-77).name("Lookout").desc("Viewpoint").build();
+
+        assertEquals(1, document.addPoiWaypoints(List.of(duplicate, poi, poi)));
+        assertEquals(2, document.waypoints().size());
+        assertEquals(0, document.addPoiWaypoints(List.of(duplicate, poi)));
+        assertEquals("Viewpoint", document.waypoints().getLast().description());
     }
 
     /** Verifies standard point fields, metadata, and movement validation. */
@@ -126,6 +187,106 @@ class GpxDocumentTest {
         assertEquals("0°", points.get(1).bearing());
     }
 
+    /** Verifies track map labels include the track name, one-based indices, and elevation metadata. */
+    @Test
+    void createsTrackMapLabelsWithSegmentPointIndicesAndElevation(@TempDir Path directory) throws Exception {
+        GpxDocument document = readSample(directory);
+        document.setTrackText(0, "Grandma Gatewood Trail", "", "");
+
+        var points = document.trackMapLines().getFirst();
+
+        assertEquals("Grandma Gatewood Trail (1:1)", points.getFirst().label());
+        assertEquals("Grandma Gatewood Trail (1:2)", points.get(1).label());
+        assertEquals("100", points.get(1).elevation());
+    }
+
+    /** Verifies map-drag coordinates update track geometry and survive an XML save and reload. */
+    @Test
+    void movesTrackMapPointsAndPersistsUpdatedCoordinates(@TempDir Path directory) throws Exception {
+        GpxDocument document = readSample(directory);
+        document.setMapPointPosition("T0-0-1", 41.25, -77.75);
+
+        GpxDocument.MapPoint moved = document.trackMapLines().getFirst().get(1);
+        assertEquals(41.25, moved.latitude());
+        assertEquals(-77.75, moved.longitude());
+
+        Path output = directory.resolve("moved-track.gpx");
+        document.save(output);
+        GpxDocument reloaded = GpxDocument.read(output);
+        GpxDocument.MapPoint saved = reloaded.trackMapLines().getFirst().get(1);
+        assertEquals(41.25, saved.latitude());
+        assertEquals(-77.75, saved.longitude());
+    }
+
+    /** Verifies map-coordinate moves can be undone in reverse order for waypoints and track points. */
+    @Test
+    void undoesMapPointMovesInReverseOrder(@TempDir Path directory) throws Exception {
+        GpxDocument document = readSample(directory);
+        document.setMapPointPosition("W0", 40.5, -78.5);
+        document.setMapPointPosition("T0-0-1", 41.5, -77.5);
+
+        assertTrue(document.undoLastMapPointMove());
+        assertEquals(40.001, document.trackPoints(0, 0).get(1).latitude());
+        assertEquals(-78.0, document.trackPoints(0, 0).get(1).longitude());
+        assertTrue(document.undoLastMapPointMove());
+        assertEquals(40.0, document.waypoints().getFirst().latitude());
+        assertEquals(-78.0, document.waypoints().getFirst().longitude());
+        assertFalse(document.undoLastMapPointMove());
+    }
+
+    /** Verifies the configured map-move history is bounded and ignores no-op or invalid moves. */
+    @Test
+    void boundsMapMoveHistoryAndIgnoresNoOpMoves(@TempDir Path directory) throws Exception {
+        GpxDocument document = readSample(directory);
+        document.setMapMoveHistoryLimit(1);
+        document.setMapPointPosition("W0", 40.5, -78.5);
+        document.setMapPointPosition("W0", 40.75, -78.75);
+        document.setMapPointPosition("W0", 40.75, -78.75);
+        assertThrows(IllegalArgumentException.class,
+                () -> document.setMapPointPosition("W0", 100, -78.75));
+
+        assertTrue(document.undoLastMapPointMove());
+        assertEquals(40.5, document.waypoints().getFirst().latitude());
+        assertFalse(document.undoLastMapPointMove());
+
+        document.setMapMoveHistoryLimit(0);
+        document.setMapPointPosition("W0", 40.9, -78.9);
+        assertFalse(document.undoLastMapPointMove());
+        assertEquals(40.9, document.waypoints().getFirst().latitude());
+    }
+
+    /** Verifies undo uses point identity across reindexing and skips deleted or independently edited points. */
+    @Test
+    void keepsMapMoveUndoSafeAcrossStructuralAndCoordinateEdits(@TempDir Path directory) throws Exception {
+        GpxDocument document = readSample(directory);
+        document.addWaypoint(42.0, -76.0);
+        document.setMapPointPosition("W1", 42.5, -76.5);
+        document.deleteWaypoint(0);
+
+        assertTrue(document.undoLastMapPointMove());
+        assertEquals(42.0, document.waypoints().getFirst().latitude());
+        assertEquals(-76.0, document.waypoints().getFirst().longitude());
+        assertEquals(1, document.waypoints().size());
+
+        document.setMapPointPosition("W0", 42.25, -76.25);
+        document.setWaypointPosition(0, 43.0, -75.0);
+        assertFalse(document.undoLastMapPointMove());
+        assertEquals(43.0, document.waypoints().getFirst().latitude());
+    }
+
+    /** Verifies a removed DOM point is skipped rather than applying undo to its replacement index. */
+    @Test
+    void skipsUndoForRemovedMapPoint(@TempDir Path directory) throws Exception {
+        GpxDocument document = readSample(directory);
+        document.setMapPointPosition("W0", 40.5, -78.5);
+        document.deleteWaypoint(0);
+        document.addWaypoint(42.0, -76.0);
+
+        assertFalse(document.undoLastMapPointMove());
+        assertEquals(42.0, document.waypoints().getFirst().latitude());
+        assertEquals(-76.0, document.waypoints().getFirst().longitude());
+    }
+
     /** Verifies save publishes formatted XML and clears the document's modified state. */
     @Test
     void savesDocumentAtomicallyAndClearsModifiedState(@TempDir Path directory) throws Exception {
@@ -181,4 +342,5 @@ class GpxDocumentTest {
         assertTrue(xml.contains("<author>Rider</author>"));
         assertFalse(xml.contains("<metadata>"));
     }
+
 }

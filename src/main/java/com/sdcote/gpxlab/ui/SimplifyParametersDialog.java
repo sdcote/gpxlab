@@ -39,8 +39,9 @@ public final class SimplifyParametersDialog extends Dialog<SimplifyParametersDia
     public record Parameters(Path path, Path outputPath, SimplificationConfig config, boolean overwriteApproved) {
         /** Validates the required result values. */
         public Parameters {
-            Objects.requireNonNull(path, "path");
-            Objects.requireNonNull(outputPath, "outputPath");
+            if ((path == null) != (outputPath == null)) {
+                throw new IllegalArgumentException("Input and output paths must either both be present or both be absent");
+            }
             Objects.requireNonNull(config, "config");
         }
     }
@@ -65,6 +66,21 @@ public final class SimplifyParametersDialog extends Dialog<SimplifyParametersDia
      */
     public SimplifyParametersDialog(Window owner, Path initialInput, Path initialOutput,
                                     SimplificationConfig initialConfig) {
+        this(owner, initialInput, initialOutput, initialConfig, false);
+    }
+
+    /** Creates a path-free simplification dialog for one segment in an open GPX editor.
+     *
+     * @param owner owner window, or null
+     * @param initialConfig previously selected simplification settings, or null for defaults
+     */
+    public SimplifyParametersDialog(Window owner, SimplificationConfig initialConfig) {
+        this(owner, null, null, initialConfig, true);
+    }
+
+    /** Creates the simplification dialog with optional file controls. */
+    private SimplifyParametersDialog(Window owner, Path initialInput, Path initialOutput,
+                                     SimplificationConfig initialConfig, boolean editorMode) {
         SimplificationConfig config = initialConfig == null ? SimplificationConfig.defaults() : initialConfig;
         if (owner != null) initOwner(owner);
         setTitle("Simplify GPX");
@@ -117,7 +133,9 @@ public final class SimplifyParametersDialog extends Dialog<SimplifyParametersDia
         Label validation = new Label();
         validation.setStyle("-fx-text-fill: #ff8080;");
         validation.setWrapText(true);
-        VBox content = new VBox(10, fileLabel, fileBox, outputLabel, outputField, stepLabel, stepField,
+        VBox content = editorMode ? new VBox(10, stepLabel, stepField, epsilonLabel, epsilonField,
+                elevationLabel, elevationField, hint, validation)
+                : new VBox(10, fileLabel, fileBox, outputLabel, outputField, stepLabel, stepField,
                 epsilonLabel, epsilonField, elevationLabel, elevationField, hint, validation);
         content.setPadding(new Insets(20));
         content.setPrefWidth(500);
@@ -127,11 +145,11 @@ public final class SimplifyParametersDialog extends Dialog<SimplifyParametersDia
         getDialogPane().lookupButton(execute).addEventFilter(javafx.event.ActionEvent.ACTION, event -> {
             overwriteApproved[0] = false;
             try {
-                Path path = Path.of(fileField.getText().trim());
-                if (fileField.getText().isBlank() || !Files.isRegularFile(path) || !Files.isReadable(path)) {
+                Path path = editorMode ? null : Path.of(fileField.getText().trim());
+                if (!editorMode && (fileField.getText().isBlank() || !Files.isRegularFile(path) || !Files.isReadable(path))) {
                     validation.setText("Choose a readable GPX file.");
                     event.consume();
-                } else if (outputField.getText().isBlank()) {
+                } else if (!editorMode && outputField.getText().isBlank()) {
                     validation.setText("Enter an output file path.");
                     event.consume();
                 } else {
@@ -141,6 +159,7 @@ public final class SimplifyParametersDialog extends Dialog<SimplifyParametersDia
                     if (!Double.isFinite(step) || !Double.isFinite(epsilon) || !Double.isFinite(elevation)) {
                         throw new NumberFormatException();
                     }
+                    if (editorMode) return;
                     Path output = Path.of(outputField.getText().trim()).toAbsolutePath().normalize();
                     Path parent = output.getParent();
                     if (parent == null || !Files.isDirectory(parent) || !Files.isWritable(parent) ||
@@ -168,7 +187,8 @@ public final class SimplifyParametersDialog extends Dialog<SimplifyParametersDia
         });
         setResultConverter(button -> {
             if (button != execute) return null;
-            return new Parameters(Path.of(fileField.getText().trim()), Path.of(outputField.getText().trim()),
+            return new Parameters(editorMode ? null : Path.of(fileField.getText().trim()),
+                    editorMode ? null : Path.of(outputField.getText().trim()),
                     new SimplificationConfig(Double.parseDouble(stepField.getText().trim()),
                             Double.parseDouble(epsilonField.getText().trim()),
                             Double.parseDouble(elevationField.getText().trim())), overwriteApproved[0]);

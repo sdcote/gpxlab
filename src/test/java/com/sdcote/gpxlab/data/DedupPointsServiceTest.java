@@ -19,7 +19,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class DedupPointsServiceTest {
     @TempDir Path directory;
 
-    @BeforeEach void setup() { PointOfInterest.setDatabasePath(directory.resolve("points")); }
+    @BeforeEach void setup() { PointOfInterest.setDatabasePath(directory.resolve("points"), false); }
     @AfterEach void teardown() { PointOfInterest.shutdown(); }
 
     @Test void scansExactKeysAndOrdersByAge() {
@@ -119,8 +119,8 @@ class DedupPointsServiceTest {
         assertThrows(IllegalArgumentException.class, () -> DedupPointsService.merge(survivor.id(), List.of(other.id())));
         assertThrows(IllegalArgumentException.class, () -> DedupPointsService.merge(survivor.id(), List.of(999L)));
         assertThrows(IllegalArgumentException.class, () -> DedupPointsService.merge(survivor.id(), List.of(survivor.id())));
-        try (var connection = DriverManager.getConnection("jdbc:h2:file:" + directory.resolve("points").toAbsolutePath()
-                + ";AUTO_SERVER=TRUE", "sa", ""); var statement = connection.createStatement()) {
+        try (var connection = DriverManager.getConnection("jdbc:h2:file:" + directory.resolve("points").toAbsolutePath(),
+                "sa", ""); var statement = connection.createStatement()) {
             statement.execute("ALTER TABLE poi ADD CONSTRAINT reject_comment CHECK (\"comment\" IS NULL OR CAST(\"comment\" AS VARCHAR) <> 'blocked') NOCHECK");
         }
         assertThrows(PointOfInterest.RepositoryException.class,

@@ -14,6 +14,7 @@ import java.math.RoundingMode;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 public class GpxSimplifier {
 
@@ -86,7 +87,16 @@ public class GpxSimplifier {
                 100.0 * (1.0 - (double) afterCount / Math.max(1, beforeCount)));
     }
 
-    private static TrackSegment simplifySegment(TrackSegment segment, SimplificationConfig config) {
+    /** Simplifies one immutable segment using the same cleanup steps as whole-file processing.
+     *
+     * @param segment source track segment
+     * @param config simplification settings in meters
+     * @return the simplified segment
+     * @throws NullPointerException if either argument is null
+     */
+    public static TrackSegment simplifySegment(TrackSegment segment, SimplificationConfig config) {
+        Objects.requireNonNull(segment, "segment");
+        Objects.requireNonNull(config, "config");
         List<WayPoint> rawPoints = segment.getPoints();
         if (rawPoints.size() <= 2) {
             return segment;

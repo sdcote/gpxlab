@@ -1,5 +1,9 @@
 package com.sdcote.gpxlab.editor;
 
+import com.sdcote.gpxlab.GpxSimplifier;
+import io.jenetics.jpx.Length;
+import io.jenetics.jpx.TrackSegment;
+import io.jenetics.jpx.WayPoint;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 import org.w3c.dom.Node;
@@ -21,8 +25,10 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeParseException;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -46,6 +52,8 @@ public final class GpxDocument {
     private static final String LONGITUDE = "lon";
     private static final String XSI_NAMESPACE = "http://www.w3.org/2001/XMLSchema-instance";
     private static final double EARTH_RADIUS_METERS = 6_371_000;
+    /** Default number of map coordinate moves retained for undo. */
+    public static final int DEFAULT_MAP_MOVE_HISTORY_LIMIT = 99;
     private static final List<String> POINT_CHILD_ORDER = List.of("ele", "time", "magvar", "geoidheight", "name",
             "cmt", "desc", "src", "link", "sym", "type", "fix", "sat", "hdop", "vdop", "pdop",
             "ageofdgpsdata", "dgpsid", EXTENSIONS);
@@ -55,12 +63,16 @@ public final class GpxDocument {
 
     private final Document document;
     private final Element root;
+    private final Deque<MapMove> mapMoveHistory = new ArrayDeque<>();
+    private int mapMoveHistoryLimit = DEFAULT_MAP_MOVE_HISTORY_LIMIT;
+    private String savedState;
     private boolean changed;
 
     /** Creates a document around a parsed GPX DOM. */
     private GpxDocument(Document document) {
         this.document = Objects.requireNonNull(document, "document");
         root = document.getDocumentElement();
+        savedState = stateSnapshot();
     }
 
     /** Reads and validates a GPX file using a parser with external entity access disabled. */
@@ -130,6 +142,7 @@ public final class GpxDocument {
                 Files.move(temporary, destination, StandardCopyOption.REPLACE_EXISTING);
             }
             changed = false;
+            savedState = stateSnapshot();
         } finally {
             Files.deleteIfExists(temporary);
         }
@@ -137,7 +150,7 @@ public final class GpxDocument {
 
     /** Returns whether the in-memory document has changed since it was read or last saved. */
     public boolean hasChanges() {
-        return changed;
+        return !savedState.equals(stateSnapshot());
     }
 
     /** Returns the current GPX metadata fields in the order shown by the editor. */
@@ -384,6 +397,67 @@ public final class GpxDocument {
         return List.copyOf(rows);
     }
 
+    /** Returns all track-point geometry from the current in-memory document for POI searches. */
+    public List<WayPoint> trackPointWaypoints() {
+        List<WayPoint> points = new ArrayList<>();
+        for (Element track : children(root, TRACK)) {
+            for (Element segment : children(track, SEGMENT)) {
+                for (Element point : children(segment, TRACK_POINT)) points.add(toWayPoint(point));
+            }
+        }
+        return List.copyOf(points);
+    }
+
+    /** Simplifies one selected track segment with the shared GPX simplifier and retains the rest of the DOM.
+     *
+     * @param trackIndex zero-based track index
+     * @param segmentIndex zero-based segment index in that track
+     * @param config simplification settings in meters
+     */
+    public void simplifyTrackSegment(int trackIndex, int segmentIndex, GpxSimplifier.SimplificationConfig config) {
+        Objects.requireNonNull(config, "config");
+        Element selected = segment(trackIndex, segmentIndex);
+        List<Element> originals = children(selected, TRACK_POINT);
+        if (originals.size() <= 2) return;
+        TrackSegment source = TrackSegment.of(originals.stream().map(GpxDocument::toWayPoint).toList());
+        TrackSegment simplified = GpxSimplifier.simplifySegment(source, config);
+        Node insertionPoint = originals.isEmpty() ? firstChild(selected, EXTENSIONS)
+                : originals.getLast().getNextSibling();
+        originals.forEach(selected::removeChild);
+        for (WayPoint point : simplified.getPoints()) {
+            Element element = createElement(TRACK_POINT);
+            setPosition(element, point.getLatitude().doubleValue(), point.getLongitude().doubleValue());
+            point.getElevation().ifPresent(elevation -> setPointChild(element, "ele",
+                    Double.toString(elevation.doubleValue())));
+            if (insertionPoint == null) selected.appendChild(element);
+            else selected.insertBefore(element, insertionPoint);
+        }
+    }
+
+    /** Adds retrieved POIs not already present by exact name and geographic coordinates.
+     *
+     * @param points POI waypoints to add
+     * @return the number of newly added waypoints
+     */
+    public int addPoiWaypoints(List<WayPoint> points) {
+        Objects.requireNonNull(points, "points");
+        java.util.Set<WaypointIdentity> existing = new java.util.HashSet<>();
+        for (Element waypoint : children(root, WAYPOINT)) existing.add(waypointIdentity(waypoint));
+        int added = 0;
+        for (WayPoint point : points) {
+            Objects.requireNonNull(point, "point");
+            WaypointIdentity identity = new WaypointIdentity(point.getName().orElse(""),
+                    point.getLatitude().doubleValue(), point.getLongitude().doubleValue());
+            if (!existing.add(identity)) continue;
+            int index = addWaypoint(identity.latitude(), identity.longitude());
+            Element element = indexedChild(root, WAYPOINT, index);
+            point.getName().ifPresent(name -> setPointChild(element, "name", name));
+            point.getDescription().ifPresent(description -> setPointChild(element, "desc", description));
+            added++;
+        }
+        return added;
+    }
+
     /** Inserts a track point after the selected point, or at the end when the index is negative. */
     public int addTrackPoint(int trackIndex, int segmentIndex, int afterPointIndex, double latitude, double longitude) {
         validatePosition(latitude, longitude);
@@ -469,7 +543,7 @@ public final class GpxDocument {
         for (int i = 0; i < waypoints.size(); i++) {
             Element point = waypoints.get(i);
             points.add(new MapPoint("W" + i, "waypoint", pointLabel(point, "Waypoint " + (i + 1)),
-                    latitude(point), longitude(point), true));
+                    latitude(point), longitude(point), childText(point, "ele"), true));
         }
         return List.copyOf(points);
     }
@@ -485,7 +559,7 @@ public final class GpxDocument {
                 Element point = points.get(pointIndex);
                 line.add(new MapPoint("R" + routeIndex + "-" + pointIndex, "route",
                         pointLabel(point, "Route " + (routeIndex + 1) + " point " + (pointIndex + 1)),
-                        latitude(point), longitude(point), false));
+                        latitude(point), longitude(point), childText(point, "ele"), false));
             }
             lines.add(List.copyOf(line));
         }
@@ -497,6 +571,8 @@ public final class GpxDocument {
         List<List<MapPoint>> lines = new ArrayList<>();
         List<Element> tracks = children(root, TRACK);
         for (int trackIndex = 0; trackIndex < tracks.size(); trackIndex++) {
+            String trackName = childText(tracks.get(trackIndex), "name");
+            if (trackName.isBlank()) trackName = "Track " + (trackIndex + 1);
             List<Element> segments = children(tracks.get(trackIndex), SEGMENT);
             for (int segmentIndex = 0; segmentIndex < segments.size(); segmentIndex++) {
                 List<Element> points = children(segments.get(segmentIndex), TRACK_POINT);
@@ -504,8 +580,8 @@ public final class GpxDocument {
                 for (int pointIndex = 0; pointIndex < points.size(); pointIndex++) {
                     Element point = points.get(pointIndex);
                     line.add(new MapPoint("T" + trackIndex + "-" + segmentIndex + "-" + pointIndex, "track",
-                            pointLabel(point, "Track " + (trackIndex + 1) + " point " + (pointIndex + 1)),
-                            latitude(point), longitude(point), true));
+                            trackName + " (" + (segmentIndex + 1) + ":" + (pointIndex + 1) + ")",
+                            latitude(point), longitude(point), childText(point, "ele"), true));
                 }
                 lines.add(List.copyOf(line));
             }
@@ -513,24 +589,144 @@ public final class GpxDocument {
         return List.copyOf(lines);
     }
 
-    /** Updates a map point location using the stable identifier supplied by a map feature. */
+    /** Updates an editable map point and records its previous coordinates for bounded undo. */
     public void setMapPointPosition(String id, double latitude, double longitude) {
         Objects.requireNonNull(id, "id");
         validatePosition(latitude, longitude);
+        Element point = mapPointElement(id);
+        double previousLatitude = latitude(point);
+        double previousLongitude = longitude(point);
+        if (previousLatitude == latitude && previousLongitude == longitude) return;
+        String oldLatitude = point.getAttribute(LATITUDE);
+        String oldLongitude = point.getAttribute(LONGITUDE);
+        setPosition(point, latitude, longitude);
+        if (mapMoveHistoryLimit > 0) {
+            mapMoveHistory.addLast(new MapMove(point, oldLatitude, oldLongitude,
+                    point.getAttribute(LATITUDE), point.getAttribute(LONGITUDE)));
+            while (mapMoveHistory.size() > mapMoveHistoryLimit) mapMoveHistory.removeFirst();
+        }
+    }
+
+    /** Sets the maximum number of map coordinate moves retained for undo.
+     *
+     * @param limit nonnegative maximum history size; zero disables history and clears existing entries
+     * @throws IllegalArgumentException if the limit is negative
+     */
+    public void setMapMoveHistoryLimit(int limit) {
+        if (limit < 0) throw new IllegalArgumentException("Map move history limit cannot be negative.");
+        mapMoveHistoryLimit = limit;
+        while (mapMoveHistory.size() > limit) mapMoveHistory.removeFirst();
+    }
+
+    /** Restores the newest eligible map move, skipping removed or externally changed points.
+     *
+     * @return true when a map move was undone, or false when no eligible move remains
+     */
+    public boolean undoLastMapPointMove() {
+        while (!mapMoveHistory.isEmpty()) {
+            MapMove move = mapMoveHistory.removeLast();
+            Element point = move.point();
+            if (!isAttachedToDocument(point)
+                    || !move.newLatitude().equals(point.getAttribute(LATITUDE))
+                    || !move.newLongitude().equals(point.getAttribute(LONGITUDE))) continue;
+            point.setAttribute(LATITUDE, move.oldLatitude());
+            point.setAttribute(LONGITUDE, move.oldLongitude());
+            changed = true;
+            return true;
+        }
+        return false;
+    }
+
+    /** Resolves an editable waypoint or track point from its current map identifier. */
+    private Element mapPointElement(String id) {
         try {
             if (id.startsWith("W")) {
-                setWaypointPosition(Integer.parseInt(id.substring(1)), latitude, longitude);
+                return indexedChild(root, WAYPOINT, Integer.parseInt(id.substring(1)));
             } else if (id.startsWith("T")) {
                 String[] parts = id.substring(1).split("-");
                 if (parts.length != 3) throw new IllegalArgumentException("Invalid track point id: " + id);
-                setPosition(indexedChild(segment(Integer.parseInt(parts[0]), Integer.parseInt(parts[1])),
-                        TRACK_POINT, Integer.parseInt(parts[2])), latitude, longitude);
+                return indexedChild(segment(Integer.parseInt(parts[0]), Integer.parseInt(parts[1])),
+                        TRACK_POINT, Integer.parseInt(parts[2]));
             } else {
                 throw new IllegalArgumentException("Only waypoint and track points can be moved: " + id);
             }
         } catch (NumberFormatException exception) {
             throw new IllegalArgumentException("Invalid map point id: " + id, exception);
         }
+    }
+
+    /** Determines whether a map point remains beneath this document's root after structural edits. */
+    private boolean isAttachedToDocument(Element point) {
+        Node current = point;
+        while (current != null && current != root) current = current.getParentNode();
+        return current == root;
+    }
+
+    /** Converts a DOM point to the immutable geometry accepted by the shared GPX algorithms. */
+    private static WayPoint toWayPoint(Element point) {
+        WayPoint.Builder builder = WayPoint.builder().lat(latitude(point)).lon(longitude(point));
+        String elevation = childText(point, "ele");
+        if (!elevation.isBlank()) {
+            try {
+                double value = Double.parseDouble(elevation);
+                if (!Double.isFinite(value)) throw new NumberFormatException("Elevation is not finite");
+                builder.ele(Length.of(value, Length.Unit.METER));
+            } catch (NumberFormatException exception) {
+                throw new IllegalArgumentException("Track point elevation must be a finite number.", exception);
+            }
+        }
+        return builder.build();
+    }
+
+    /** Builds a stable key for a waypoint's name and geographic coordinates. */
+    private static WaypointIdentity waypointIdentity(Element waypoint) {
+        return new WaypointIdentity(childText(waypoint, "name"), latitude(waypoint), longitude(waypoint));
+    }
+
+    /** Returns a deterministic representation of current XML content, ignoring formatting-only whitespace. */
+    private String stateSnapshot() {
+        StringBuilder state = new StringBuilder();
+        appendState(root, state);
+        return state.toString();
+    }
+
+    /** Appends one DOM node and its meaningful attributes and children to a state snapshot. */
+    private static void appendState(Node node, StringBuilder state) {
+        state.append(node.getNodeType()).append('{');
+        appendStateToken(node.getNamespaceURI(), state);
+        appendStateToken(node.getNodeName(), state);
+        if (node.getNodeType() == Node.ELEMENT_NODE) {
+            var attributes = node.getAttributes();
+            List<Node> orderedAttributes = new ArrayList<>();
+            for (int i = 0; i < attributes.getLength(); i++) orderedAttributes.add(attributes.item(i));
+            orderedAttributes.sort(java.util.Comparator.comparing(Node::getNodeName));
+            state.append(orderedAttributes.size()).append(':');
+            for (Node attribute : orderedAttributes) {
+                appendStateToken(attribute.getNamespaceURI(), state);
+                appendStateToken(attribute.getNodeName(), state);
+                appendStateToken(attribute.getNodeValue(), state);
+            }
+        }
+        List<Node> children = new ArrayList<>();
+        boolean hasElementChildren = false;
+        for (Node child = node.getFirstChild(); child != null; child = child.getNextSibling()) {
+            if (child.getNodeType() == Node.ELEMENT_NODE) hasElementChildren = true;
+        }
+        for (Node child = node.getFirstChild(); child != null; child = child.getNextSibling()) {
+            if (hasElementChildren && (child.getNodeType() == Node.TEXT_NODE
+                    || child.getNodeType() == Node.CDATA_SECTION_NODE) && child.getNodeValue().isBlank()) continue;
+            children.add(child);
+        }
+        state.append(children.size()).append(':');
+        if (children.isEmpty()) appendStateToken(node.getNodeValue(), state);
+        else children.forEach(child -> appendState(child, state));
+        state.append('}');
+    }
+
+    /** Appends a length-prefixed token so adjacent XML values cannot collide in snapshots. */
+    private static void appendStateToken(String value, StringBuilder state) {
+        String actual = value == null ? "" : value;
+        state.append(actual.length()).append(':').append(actual);
     }
 
     /** Identifies an editable metadata row and its displayed value. */
@@ -561,9 +757,24 @@ public final class GpxDocument {
                                 double segmentDistanceMeters, String duration, String speed, String bearing,
                                 String name) { }
 
-    /** Describes one selectable or draggable map marker. */
+    /** Describes one selectable or draggable map marker and the details displayed in its popup.
+     * @param id stable identifier used to connect the map marker to its GPX point
+     * @param type feature type used to style the marker
+     * @param label bold popup title and marker tooltip
+     * @param latitude current latitude in decimal degrees
+     * @param longitude current longitude in decimal degrees
+     * @param elevation optional elevation text in meters, or an empty string
+     * @param draggable whether the marker can update the underlying GPX coordinates
+     */
     public record MapPoint(String id, String type, String label, double latitude, double longitude,
-                           boolean draggable) { }
+                           String elevation, boolean draggable) { }
+
+    /** Identifies a waypoint for duplicate-safe POI insertion. */
+    private record WaypointIdentity(String name, double latitude, double longitude) { }
+
+    /** Captures the exact coordinates before and after one map drag for guarded undo. */
+    private record MapMove(Element point, String oldLatitude, String oldLongitude,
+                           String newLatitude, String newLongitude) { }
 
     /** Returns namespace-qualified elements created with the document root's prefix and namespace. */
     private Element createElement(String localName) {
@@ -797,8 +1008,12 @@ public final class GpxDocument {
     /** Validates and writes both geographic coordinate attributes. */
     private void setPosition(Element element, double latitude, double longitude) {
         validatePosition(latitude, longitude);
-        setAttribute(element, null, LATITUDE, LATITUDE, Double.toString(latitude));
-        setAttribute(element, null, LONGITUDE, LONGITUDE, Double.toString(longitude));
+        if (!element.hasAttribute(LATITUDE) || latitude(element) != latitude) {
+            setAttribute(element, null, LATITUDE, LATITUDE, Double.toString(latitude));
+        }
+        if (!element.hasAttribute(LONGITUDE) || longitude(element) != longitude) {
+            setAttribute(element, null, LONGITUDE, LONGITUDE, Double.toString(longitude));
+        }
     }
 
     /** Rejects non-finite or out-of-range geographic coordinates. */

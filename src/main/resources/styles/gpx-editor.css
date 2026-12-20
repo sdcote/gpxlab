@@ -1,0 +1,63 @@
+.gpx-editor {
+    -fx-background-color: #2b2b2b;
+    -fx-font-family: 'Segoe UI', sans-serif;
+}
+.gpx-editor .label {
+    -fx-text-fill: #e0e0e0;
+}
+.gpx-editor .text-input {
+    -fx-control-inner-background: #202020;
+    -fx-background-color: #202020;
+    -fx-text-fill: #ffffff;
+    -fx-prompt-text-fill: #929292;
+    -fx-highlight-fill: #365880;
+    -fx-highlight-text-fill: #ffffff;
+}
+.gpx-editor .table-view {
+    -fx-control-inner-background: #292929;
+    -fx-background-color: #292929;
+    -fx-table-cell-border-color: #3c3f41;
+    -fx-table-header-border-color: #4c5052;
+    -fx-text-fill: #ffffff;
+}
+.gpx-editor .table-view .column-header-background,
+.gpx-editor .table-view .column-header,
+.gpx-editor .table-view .filler {
+    -fx-background-color: #383b3d;
+}
+.gpx-editor .table-view .column-header .label {
+    -fx-text-fill: #ffffff;
+    -fx-font-weight: bold;
+}
+.gpx-editor .table-row-cell {
+    -fx-background-color: #292929;
+    -fx-text-fill: #e0e0e0;
+    -fx-border-color: transparent transparent #3c3f41 transparent;
+}
+.gpx-editor .table-row-cell:odd {
+    -fx-background-color: #303030;
+}
+.gpx-editor .table-row-cell:selected {
+    -fx-background-color: #365880;
+    -fx-text-fill: #ffffff;
+}
+.gpx-editor .table-cell {
+    -fx-text-fill: #e0e0e0;
+}
+.gpx-editor .table-row-cell:selected .table-cell {
+    -fx-text-fill: #ffffff;
+}
+.context-menu {
+    -fx-background-color: #303234;
+    -fx-border-color: #4c5052;
+    -fx-padding: 4;
+}
+.context-menu .menu-item .label {
+    -fx-text-fill: #e0e0e0;
+}
+.context-menu .menu-item:focused {
+    -fx-background-color: #484b4d;
+}
+.context-menu .menu-item:focused .label {
+    -fx-text-fill: #ffffff;
+}

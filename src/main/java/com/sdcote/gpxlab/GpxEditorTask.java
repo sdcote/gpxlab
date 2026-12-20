@@ -16,6 +16,8 @@ import java.util.Objects;
 public final class GpxEditorTask {
     private static final String SECTION = "GpxEditor";
     private static final String INPUT = "input";
+    private static final String UNDO_LIMIT = "undoLimit";
+    public static final int DEFAULT_UNDO_HISTORY_LIMIT = GpxDocument.DEFAULT_MAP_MOVE_HISTORY_LIMIT;
 
     /** Prevents construction of this launcher-only task class. */
     private GpxEditorTask() { }
@@ -29,6 +31,7 @@ public final class GpxEditorTask {
             GPXLab.saveConfig();
             try {
                 GpxDocument document = GpxDocument.read(parameters.input());
+                document.setMapMoveHistoryLimit(undoHistoryLimit(GPXLab.CONFIG));
                 new GpxEditorDialog(parameters.input(), document).show();
             } catch (IOException | RuntimeException exception) {
                 Alert error = new Alert(Alert.AlertType.ERROR);
@@ -52,14 +55,37 @@ public final class GpxEditorTask {
         }
     }
 
-    /** Stores a selected input path, preserving unrelated configuration sections. */
+    /** Returns the configured map-move history size, or the default when the setting is absent or invalid.
+     *
+     * @param config global application configuration, or null when configuration has not been loaded
+     * @return nonnegative history size; zero disables map-move undo
+     */
+    public static int undoHistoryLimit(Config config) {
+        if (config == null) return DEFAULT_UNDO_HISTORY_LIMIT;
+        Config section = config.getSection(SECTION);
+        if (section == null) return DEFAULT_UNDO_HISTORY_LIMIT;
+        try {
+            int limit = Integer.parseInt(section.getString(UNDO_LIMIT));
+            return limit < 0 ? DEFAULT_UNDO_HISTORY_LIMIT : limit;
+        } catch (NumberFormatException exception) {
+            return DEFAULT_UNDO_HISTORY_LIMIT;
+        }
+    }
+
+    /** Stores a selected input path while preserving other GPX Editor settings and configuration sections. */
     public static void saveSettings(Config config, Settings settings) {
         Objects.requireNonNull(config, "config");
         Objects.requireNonNull(settings, "settings");
-        config.removeAll(SECTION);
+        Config section = config.getSection(SECTION);
+        if (section == null) section = new Config();
+        section.removeAll(INPUT);
         if (settings.input() != null) {
-            Config section = new Config();
             section.put(INPUT, settings.input().toString());
+        }
+        if (section.getFields().isEmpty()) {
+            config.removeAll(SECTION);
+        } else {
+            config.removeAll(SECTION);
             config.put(SECTION, section);
         }
     }

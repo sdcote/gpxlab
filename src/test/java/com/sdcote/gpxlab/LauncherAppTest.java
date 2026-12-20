@@ -70,7 +70,7 @@ class LauncherAppTest {
             TabPane tabs = onFxThread(() -> (TabPane) ((VBox) ((BorderPane) stage.getScene().getRoot()).getCenter())
                     .getChildren().get(1));
 
-            assertEquals(List.of("GPX Functions", "POI Management", "Miscellaneous"),
+            assertEquals(List.of("GPX", "POI", "Tags"),
                     tabs.getTabs().stream().map(Tab::getText).toList());
             assertTrue(tabs.getTabs().stream().allMatch(tab -> !tab.isClosable()));
             assertEquals(List.of(
@@ -111,7 +111,7 @@ class LauncherAppTest {
                     .map(LauncherAppTest::badgeImage).toList();
         });
         List<ImageView> otherBadges = onFxThread(() -> tabs.getTabs().stream()
-                .filter(tab -> !tab.getText().equals("POI Management"))
+                .filter(tab -> !tab.getText().equals("POI"))
                 .flatMap(tab -> ((GridPane) ((ScrollPane) tab.getContent()).getContent()).getChildren().stream())
                 .map(Button.class::cast).map(LauncherAppTest::badgeImage).toList());
 
@@ -139,8 +139,8 @@ class LauncherAppTest {
         try {
             onFxThread(() -> {
                 TabPane tabs = (TabPane) stage.getScene().getRoot();
-                Node selectedTab = tabHeader(tabs, "GPX Functions");
-                Node unselectedTab = tabHeader(tabs, "POI Management");
+                Node selectedTab = tabHeader(tabs, "GPX");
+                Node unselectedTab = tabHeader(tabs, "POI");
                 Label selectedLabel = (Label) selectedTab.lookup(".tab-label");
                 Label unselectedLabel = (Label) unselectedTab.lookup(".tab-label");
 

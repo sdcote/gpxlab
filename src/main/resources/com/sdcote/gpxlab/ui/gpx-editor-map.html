@@ -20,7 +20,7 @@
 <body>
 <div id="map"></div>
 <script>
-  var map, featureLayer, markerById = {}, pointById = {}, selectedMarkerId = '';
+  var map, featureLayer, markerById = {}, pointById = {}, selectedMarkerId = '', trackDirectionsVisible = true;
   try {
     map = L.map('map', {fadeAnimation: false, zoomAnimation: false, markerZoomAnimation: false,
       doubleClickZoom: false}).setView([0, 0], 2);
@@ -48,8 +48,8 @@
 
   function markerIcon(point, selected, angle) {
     var type = point.type === 'track' ? 'track' : point.type === 'route' ? 'route' : '';
-    var character = type === 'track' ? '➤' : type === 'route' ? '◆' : '●';
-    var rotation = type === 'track' ? 'transform:rotate(' + angle + 'deg);' : '';
+    var character = type === 'track' ? (trackDirectionsVisible ? '➤' : '●') : type === 'route' ? '◆' : '●';
+    var rotation = type === 'track' && trackDirectionsVisible ? 'transform:rotate(' + angle + 'deg);' : '';
     var selectedClass = selected ? ' selected' : '';
     return L.divIcon({className: 'gpx-marker ' + type + selectedClass,
       html: '<span style="display:block;' + rotation + '">' + character + '</span>',
@@ -93,6 +93,12 @@
     });
   }
 
+  function setTrackDirectionsVisible(visible) {
+    trackDirectionsVisible = !!visible;
+    renderSelectedMarkers();
+    return trackDirectionsVisible;
+  }
+
   function renderFeatures(encoded, selectedId, fit) {
     if (!mapAvailable()) return false;
     var data;
@@ -119,11 +125,20 @@
         draggable: !!point.draggable, keyboard: true, title: point.label}).addTo(featureLayer);
       var popup = document.createElement('div');
       popup.className = 'gpx-popup';
-      popup.textContent = point.label + ' — ' + point.lat.toFixed(6) + ', ' + point.lon.toFixed(6);
+      var title = document.createElement('strong');
+      title.textContent = point.label;
+      var details = document.createElement('span');
+      var elevationText = String(point.elevation || '').trim();
+      var elevation = Number(elevationText);
+      details.textContent = point.lat.toFixed(6) + ', ' + point.lon.toFixed(6)
+        + (elevationText && isFinite(elevation) && elevation !== 0 ? ' · Elevation: ' + elevationText + ' m' : '');
+      popup.appendChild(title);
+      popup.appendChild(document.createElement('br'));
+      popup.appendChild(details);
       marker.bindPopup(popup);
       marker.on('click', function () { notifySelection(point); marker.openPopup(); });
       marker.on('dblclick', function () {
-        if (window.editorBridge) window.editorBridge.onMapPointEditRequested(point.id);
+        if (window.editorBridge) window.editorBridge.onMapPointZoomRequested(point.id);
       });
       marker.on('dragend', function (event) {
         var location = event.target.getLatLng();
@@ -165,9 +180,11 @@
 
   function centerPoint(id, zoom, setZoom) {
     if (!mapAvailable() || !markerById[id]) return false;
-    var point = markerById[id].getLatLng();
+    var marker = markerById[id];
+    var point = marker.getLatLng();
     if (setZoom) map.setView(point, zoom, {animate: false});
     else map.panTo(point, {animate: false});
+    marker.openPopup();
     return true;
   }
 

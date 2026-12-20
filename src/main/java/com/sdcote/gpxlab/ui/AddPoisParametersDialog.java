@@ -54,8 +54,9 @@ public final class AddPoisParametersDialog extends Dialog<AddPoisParametersDialo
 
         /** Creates an immutable result with valid required values. */
         public Parameters {
-            Objects.requireNonNull(path, "path");
-            Objects.requireNonNull(outputPath, "outputPath");
+            if ((path == null) != (outputPath == null)) {
+                throw new IllegalArgumentException("Input and output paths must either both be present or both be absent");
+            }
             sourceNames = List.copyOf(sourceNames);
             if (sourceNames.isEmpty() || !Double.isFinite(margin) || margin < 0) {
                 throw new IllegalArgumentException("Select sources and provide a nonnegative finite margin");
@@ -102,6 +103,29 @@ public final class AddPoisParametersDialog extends Dialog<AddPoisParametersDialo
     public AddPoisParametersDialog(Window owner, List<String> sourceNames, Path initialInput, Path initialOutput,
                                    List<String> selectedSources, double initialMargin, boolean initialAddAnonymous,
                                    boolean initialCachePois) {
+        this(owner, sourceNames, initialInput, initialOutput, selectedSources, initialMargin, initialAddAnonymous,
+                initialCachePois, false);
+    }
+
+    /** Creates a parameter dialog for enriching the GPX document currently open in the editor.
+     *
+     * @param owner owner window, or null
+     * @param sourceNames available source names
+     * @param selectedSources saved selections, or null to select all
+     * @param initialMargin saved search margin in kilometers
+     * @param initialAddAnonymous saved anonymous POI preference
+     * @param initialCachePois saved repository caching preference
+     */
+    public AddPoisParametersDialog(Window owner, List<String> sourceNames, List<String> selectedSources,
+                                   double initialMargin, boolean initialAddAnonymous, boolean initialCachePois) {
+        this(owner, sourceNames, null, null, selectedSources, initialMargin, initialAddAnonymous, initialCachePois,
+                true);
+    }
+
+    /** Creates a dialog initialized with paths and preferences, optionally without file controls. */
+    private AddPoisParametersDialog(Window owner, List<String> sourceNames, Path initialInput, Path initialOutput,
+                                    List<String> selectedSources, double initialMargin, boolean initialAddAnonymous,
+                                    boolean initialCachePois, boolean editorMode) {
         List<String> names = List.copyOf(sourceNames);
         if (owner != null) initOwner(owner);
         setTitle("Add POIs");
@@ -165,8 +189,9 @@ public final class AddPoisParametersDialog extends Dialog<AddPoisParametersDialo
         Label validation = new Label();
         validation.setStyle("-fx-text-fill: #ff8080;");
         validation.setWrapText(true);
-        VBox content = new VBox(10, fileLabel, fileBox, outputLabel, outputField, sourceLabel, scroll,
-                marginLabel, marginField, anonymous, cachePois, validation);
+        VBox content = editorMode ? new VBox(10, sourceLabel, scroll, marginLabel, marginField, anonymous,
+                cachePois, validation) : new VBox(10, fileLabel, fileBox, outputLabel, outputField, sourceLabel,
+                scroll, marginLabel, marginField, anonymous, cachePois, validation);
         content.setPadding(new Insets(20));
         content.setPrefWidth(500);
         getDialogPane().setContent(content);
@@ -175,6 +200,10 @@ public final class AddPoisParametersDialog extends Dialog<AddPoisParametersDialo
         getDialogPane().lookupButton(execute).addEventFilter(javafx.event.ActionEvent.ACTION, event -> {
             overwriteApproved[0] = false;
             try {
+                if (editorMode) {
+                    validateSelections(checkBoxes, marginField, validation, event);
+                    return;
+                }
                 Path path = Path.of(fileField.getText().trim());
                 if (fileField.getText().isBlank() || !Files.isRegularFile(path) || !Files.isReadable(path)) {
                     validation.setText("Choose a readable GPX file.");
@@ -226,10 +255,28 @@ public final class AddPoisParametersDialog extends Dialog<AddPoisParametersDialo
             for (int i = 0; i < checkBoxes.size(); i++) {
                 if (checkBoxes.get(i).isSelected()) selected.add(names.get(i));
             }
-            return new Parameters(Path.of(fileField.getText().trim()), Path.of(outputField.getText().trim()),
+            return new Parameters(editorMode ? null : Path.of(fileField.getText().trim()),
+                    editorMode ? null : Path.of(outputField.getText().trim()),
                     selected, Double.parseDouble(marginField.getText().trim()), overwriteApproved[0],
                     anonymous.isSelected(), cachePois.isSelected());
         });
+    }
+
+    /** Validates source selection and margin for the path-free editor operation. */
+    private static void validateSelections(List<CheckBox> checkBoxes, TextField marginField, Label validation,
+                                            javafx.event.ActionEvent event) {
+        if (checkBoxes.stream().noneMatch(CheckBox::isSelected)) {
+            validation.setText("Select at least one POI source.");
+            event.consume();
+            return;
+        }
+        try {
+            double margin = Double.parseDouble(marginField.getText().trim());
+            if (!Double.isFinite(margin) || margin < 0) throw new NumberFormatException();
+        } catch (NumberFormatException exception) {
+            validation.setText("Enter a nonnegative finite margin.");
+            event.consume();
+        }
     }
 
     /**

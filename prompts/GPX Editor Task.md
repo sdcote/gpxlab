@@ -22,9 +22,60 @@ The Raw Tab displays a read-only text field containing the formatted XML for the
 
 THe GPX Editor task shall have a Save and Cancel button in the lower right of the dialog box. If the user preses "Save" a file dialog box will be displayed allowing the user to save the data to a file. The default will be the input file name. If the user preses "Cancel" the GPX Editor dialog box shall be dismissed. If there is any unsaved data (the user has modified any data in the model since opening) the user is prompted to confirm the loss of updates.
 
+---
 
+Update the "GPX Editor" task to affect the following changes:
 
+- All UI elements on the data panel should have the same look and feel as the rest of the application.
+- Rename the "Execute" button on the parameters dialog box to "Open"
+- Rename the "Cancel button on the main dialog box to "Dismiss"
+- On the "Waypoints" Tab, create a popup menu on that contain the "Add", "Delete", "Edit", and "Center" menu the perform the exact same functions as the buttons on the bottom of the  tab panel and remove the buttons. The Add, delete, edit, and center functions are only accessible by right-clicking on the waypoint and chosing the option from the popup menu.
+- Add a "Zoom" option to as the first (top) menu option on the waypoint popup menu that zooms into the waypoint and displays the name and coordinates for the selected waypoint.
+- When the user double-clicks on a waypoint, the "zoom" option is called automatically. This is the default option for waypoints.
+- In the lefthand corner of data panel, add a "Bounds"  button what zooms the Map panel view out to show all all the waypoints, route points or track points, depending on the currently active tab. THe button is disabled when showing the Info or Data tabs.
+- When zoomed into a waypoint, route point, or trackpoint, then name of the point is bolded in the map to make the information easier to read.
+- On the Tracks tab, if there is no value for the Name, Description, or Comments of the trail, provide a faint prompt text indicating what is to go in the field. THe user should be able to know what they can add to that field when it is blank.
+- The "Add Track" and "Delete Track" buttons should be removed, and thier functionality placed in a popup menu for the track. Right clicking on a track shall allow the user to add or delete a track. THe popup menu options shall be simply named "Add" and "Delete"
+- A "Zoom" popup menu option shall be added to the Track popup menu allowing the user to zoom (either in or out) to the extents of the currently selected track.
+- A popup menu will be added to the track segments table and all the functionality of the "Add Segment", "Delete Segment", and "Zoom Segment buttons shall be moved to the popup menu. Remove the duplicate buttons for track segments.
+- All the buttons of the Track Points table shall be moved to a popup menu on the track point table. The Add, Delete, Edit, Center, and Zoom functions are only accessible via popup menu when right-clicking the waypoint row.
+- Double-clicking a track point results in zooming to the track point on the map panel. The trackpoint is labled with the name of the track in bold, appened with the segment number and the track point number, for example "Grandma Gatewood Trail (1:24)" indicating track 24 of segment 1 of the "Grandma Gatewood Trail". THe second line contains the coordinates and elevation for the trackpoint. 
+- The is a defect in the current Map Panel in that moving a waypoint or a trackpoint on the map does not change the coordinates of the associated waypoint or trackpoint nor the track the moved trackpoint should represent. Since this is the main editing mechanism for wayoiunts and tracepoints, it is critical that when the user moves the waypoint or trackpoint, the corresponding points latitude and longitude are updated to reflect the ne location of the point on the map. Additionally, when moving the trackpoint, the route must be redrawn to include the new coordinate.
+- The data tab shows the XML of the current GPX model with additional line feeds resulting in a blank line between each line of text. THere should be no blank lines between line of XML data.
 
+---
 
+Update the "GPX Editor" task to make the following changes:
 
+- Remove the "Confirm overwrite" when pressing "Save" since the dialog box already asks to overwrite the existing file.
+- When displaying the name ad coordinate for a waypoint or trackpoint, do not dispaly the elevation if the elevation is missing or a 0 value. For example if there is no elevation the title should not include " - Elevation:" nor should it display " - Elevation: 0.000000 m" 
+
+Add the ability to undo a change when moving coordinates. For example, if the user accidentally moves a point on the map instead of panning, they can press Ctrl-Z on Windows or Cmd-Z on Mac to undo the operation. The undo function keeps a list of 99 changes (default, but configurable in the global `GPXLab.CONFIG` configuration).
+
+---
+
+Update the "GPX Editor" task to make the following changes:
+
+- When a track point is selected on the map, the associated track point in the Tracks tab track point table should be selected and displayed for the user to edit. This may involve scrolling to the track point in the track point table so it is visible to the user, preferably centered in the list.
+- When a waypoint is selected on the map, the associated waypoint in the Waypoints tab waypoint table should be selected and displayed for the user to edit. This may involve scrolling to the waypoint in the waypoint table so it is visible to the user, preferably centered in the list.
+- The Info tab name-value table should show the entire name (the column should be sized to show the entire name) and the value column should be sized to consume the rest of the space. The field below the table that allows the user to edit the value should be roughly half the size of the tab panel, making it easy to edit multi-line values.
+- When the user makes only one change and then presses undo (Ctrl-Z or Cmd-Z), the file should appear as unmodified in the UI since the only change has been undone. 
+- The file should appear modified only when any value in the editor differs from the corresponding value in the file on the file system. Resetting any value to its previous value (as reflected in the last save state or the last loaded state) should result in the data in the GPX Editor appearing as unmodified.
+- Any field expecting a date should present the user with a date picker so the user can easily enter dates.
+- Any field expecting a time or datatime value (e.g., track points) should present the user with a date-time picker so the user can accurately enter date-time values.
+- Next to the "Bounds" button on the data panel, there shall be a "Toggle Markers" button that toggles whether the direction of travel is indicated or if just a simple point is displayed. Track markers can make it difficult to see surrounding areas on the map, so the user should be able to toggle between a simple point marker and the arrow showing the direction of travel to the next waypoint.
+- Next to the "Toggle Markers" button shall be a "Simplify Track" that shall call the code in the `GpxSimplifier` to simplify the currently selected track segment. It will prompt the user for "Minimum step", "RDP Maximum deviation", and "Elevation smoothing radius" in the same way as the parameters dialog box for the "Simplify GPX" task. The input for the operation is the currently loaded GPX data (as shown in the "Raw" tab), and the output shall be the currently loaded GPX model in the UI. Calling this operation shall mark the currently loaded GPX data as modified. The user shall be able to see the results of the simplification before saving the data.
+- Next to the "Simplify Track" button shall be a "Get Waypoints" button that will use the logic in `AddPois` to add waypoints to the currently loaded model. When pressed, the user shall be presented with a parameter dialog box like the AddPois task, except there will be no import or output file, as both the input and output shall be the current GPX model. Calling "Get Waypoints" shall result in the GPX model being displayed as modified. This operation will never add duplicate points to the model, i.e., if a waypoint with the same name, latitude, and longitude triplet already exists in the GPX editor, it will not be added to the model. Calling this operation multiple times with the same parameters will produce the same set of waypoints in the GPX editor; this operation is idempotent.
+
+---
+
+Any and all values expecting a DateTime value should use the `coyote.commons.javafx.DateTimePicker` and enter the selected DateTime into the field in the correct format for the GPX specification. If only a Date is expected, then the JavaFX Date picker is to be used.
+
+---
+
+The DateTime picker on the "Edit Track Point" dialog should show the clear button to the right of the time entry so that everything is on one line. Making the Date field smaller is acceptable to make everything fit on one line.
+
+Date and time entry in the "Edit Track Point" dialog should be performed in the local timezone, but the value should be stored in the timezone required by the GPX specification.
+
+---
 

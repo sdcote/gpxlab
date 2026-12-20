@@ -8,6 +8,7 @@ import javafx.scene.Parent;
 import javafx.scene.control.Button;
 import javafx.scene.control.DialogPane;
 import javafx.scene.control.Label;
+import javafx.scene.control.ScrollPane;
 import javafx.scene.control.TextField;
 import javafx.scene.web.WebView;
 import javafx.stage.Window;
@@ -440,6 +441,10 @@ class BoundingBoxPickerTest {
     private static <T extends Node> T findById(Node node, String id, Class<T> type) {
         if (node == null) return null;
         if (id.equals(node.getId()) && type.isInstance(node)) return type.cast(node);
+        if (node instanceof ScrollPane scrollPane) {
+            T result = findById(scrollPane.getContent(), id, type);
+            if (result != null) return result;
+        }
         if (node instanceof Parent parent) {
             for (Node child : parent.getChildrenUnmodifiable()) {
                 T result = findById(child, id, type);

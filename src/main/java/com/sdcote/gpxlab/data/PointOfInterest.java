@@ -102,6 +102,7 @@ public abstract class PointOfInterest {
     private static final Object TAG_CATALOG_LOCK = new Object();
     private static final CopyOnWriteArrayList<Consumer<ChangeEvent>> OBSERVERS = new CopyOnWriteArrayList<>();
     private static volatile Path databaseFile = Path.of("db", DATABASE_NAME);
+    private static boolean autoServerEnabled = true;
     private static volatile HikariDataSource dataSource;
 
     static {
@@ -122,10 +123,24 @@ public abstract class PointOfInterest {
      * @throws NullPointerException if {@code path} is null
      */
     public static void setDatabasePath(Path path) {
+        setDatabasePath(path, true);
+    }
+
+    /**
+     * Sets the H2 database file path and closes the current pool so its next use opens that file.
+     * This package-private overload lets repository tests use an isolated embedded database without
+     * starting an H2 auto-server for every test.
+     *
+     * @param path database base path; relative paths are resolved against the working directory
+     * @param useAutoServer whether H2 should enable automatic server mode for multi-process access
+     * @throws NullPointerException if {@code path} is null
+     */
+    static void setDatabasePath(Path path, boolean useAutoServer) {
         Path normalizedPath = Objects.requireNonNull(path, "path").toAbsolutePath().normalize();
         synchronized (DATA_SOURCE_LOCK) {
             closeDataSource();
             databaseFile = normalizedPath;
+            autoServerEnabled = useAutoServer;
         }
     }
 
@@ -1412,7 +1427,8 @@ public abstract class PointOfInterest {
                 Path absolutePath = databaseFile.toAbsolutePath().normalize();
                 Files.createDirectories(absolutePath.getParent());
                 HikariConfig config = new HikariConfig();
-                config.setJdbcUrl(JDBC_URL_PREFIX + absolutePath + JDBC_URL_OPTIONS);
+                config.setJdbcUrl(JDBC_URL_PREFIX + absolutePath
+                        + (autoServerEnabled ? JDBC_URL_OPTIONS : ""));
                 config.setUsername("sa");
                 config.setPassword("");
                 config.setMaximumPoolSize(10);
