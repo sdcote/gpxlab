@@ -50,7 +50,7 @@ public class LauncherApp extends Application {
     private static final String POI_MANAGEMENT_TAB = "POI";
     private static final String MISC_TAB = "Tags";
     private static final String GPX_FUNCTIONS_TOOLTIP = "Tools for cleaning, simplifying, and converting GPX files.";
-    private static final String POI_MANAGEMENT_TOOLTIP = "Tools for adding, importing, searching, deduplicating, and managing points of interest.";
+    private static final String POI_MANAGEMENT_TOOLTIP = "Tools for adding, importing, searching, cleaning, and managing points of interest.";
     private static final String MISC_TOOLTIP = "Tools for managing POI categories and tags.";
     private static final String SCROLL_PANE_STYLE = "-fx-background: #2b2b2b; -fx-background-color: #2b2b2b;";
     private static final String BADGE_DIRECTORY = "/badges/";
@@ -84,11 +84,14 @@ public class LauncherApp extends Application {
                 new LauncherCommand("Load Points from GPX", "Import GPX waypoints into the POI repository.", DEFAULT_POI_BADGE,
                         LoadPoints::display));
         addCommand(POI_MANAGEMENT_TAB,
-                new LauncherCommand("Get Points", "Search and export points from the repository.", DEFAULT_POI_BADGE,
-                        GetPoints::display));
-        addCommand(POI_MANAGEMENT_TAB,
                 new LauncherCommand("Dedup Points", "Find and merge duplicate repository points.", DEFAULT_POI_BADGE,
                         DedupPoints::display));
+        addCommand(POI_MANAGEMENT_TAB,
+                new LauncherCommand("Anonymous Points", "Find and remove unnamed points of interest.", DEFAULT_POI_BADGE,
+                        AnonymousPoints::display));
+        addCommand(POI_MANAGEMENT_TAB,
+                new LauncherCommand("Get Points", "Search and export points from the repository.", DEFAULT_POI_BADGE,
+                        GetPoints::display));
         addCommand(POI_MANAGEMENT_TAB,
                 new LauncherCommand("Manage Symbols", "Search distinct symbols used by points in the POI repository.",
                         DEFAULT_POI_BADGE, () -> PoiSymbolManagerDialog.show(launcherStage)));

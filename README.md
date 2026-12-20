@@ -47,6 +47,9 @@ Add POIs caches every retrieved waypoint by exact coordinates by default, includ
 
 The H2 database is created at `./db/PointOfInterest` relative to the process working directory; tests or other callers can select another database base path with `PointOfInterest.setDatabasePath(Path)`. On first use, the repository renames `cmt`, `desc`, `src`, and `sym` to `comment`, `description`, `source`, and `symbol`, preserving their values. It drops the `time`, `magvar`, `geoidheight`, `link`, `type`, `fix`, `sat`, `hdop`, `vdop`, `pdop`, `ageofdgpsdata`, and `dgpsid` columns; values in those columns cannot be retained in the reduced schema. Back up the database before its first open after this upgrade. The migration is restartable after partial DDL and stops before changing an unrecognized or conflicting POI schema. Existing IDs, coordinates, retained waypoint fields, region, timestamps, collection/tag relationships, and unrelated tables are preserved. Legacy waypoint XML migration remains staged and retryable. OSM identity, arbitrary source tags, and GPX extensions are not stored by the waypoint schema. `PointOfInterest.shutdown()` closes the pool, and subsequent calls reopen the same configured database.
 
+### Anonymous Points
+**Anonymous Points** scans the POI repository for points whose name is missing, empty, or whitespace-only. **Report Only** is the default and reports the number found without changing the repository. **Interactive** lets you delete or skip each point; **Automatic** permanently deletes every matching point. The parameters dialog can exclude unnamed points that have a nonblank description or comment. Deleted POIs are removed from their category and tag memberships as part of the repository deletion.
+
 ### POI map popup
 JavaFX controllers can display a `com.sdcote.gpxlab.poi.Poi` with:
 

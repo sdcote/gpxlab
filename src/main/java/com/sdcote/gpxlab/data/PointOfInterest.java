@@ -7,6 +7,7 @@ import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import coyote.commons.log.Log;
 import io.jenetics.jpx.GPX;
+import io.jenetics.jpx.Length;
 import io.jenetics.jpx.WayPoint;
 
 import java.nio.file.Files;
@@ -1291,6 +1292,71 @@ public abstract class PointOfInterest {
         if (deleted == null) return false;
         notifyObservers(new ChangeEvent(ChangeType.DELETE, deleted));
         return true;
+    }
+
+    /**
+     * Deletes a POI only if every persisted field still matches the supplied scan snapshot.
+     * The row is locked before comparison and deletion, preventing an edit between revalidation and removal.
+     *
+     * @param expected entry captured during the candidate scan
+     * @return {@code true} when the unchanged entry was deleted; {@code false} when it was edited or removed
+     * @throws NullPointerException if {@code expected} is null
+     * @throws RepositoryException if a database operation fails
+     */
+    public static boolean deleteIfUnchanged(Entry expected) {
+        Objects.requireNonNull(expected, "expected");
+        Entry deleted = executeTransaction("delete unchanged POI " + expected.id(), connection -> {
+            List<Entry> rows = selectEntries(connection, "SELECT " + ENTRY_COLUMNS + " FROM " + POI_TABLE
+                    + " WHERE \"id\" = ? FOR UPDATE", statement -> statement.setLong(1, expected.id()));
+            if (rows.isEmpty()) return null;
+            Entry current = rows.getFirst();
+            if (!sameEntrySnapshot(current, expected)) return null;
+            try (PreparedStatement statement = connection.prepareStatement(
+                    "DELETE FROM " + POI_TABLE + " WHERE \"id\" = ?")) {
+                statement.setLong(1, expected.id());
+                if (statement.executeUpdate() != 1) throw new SQLException("POI disappeared during conditional delete");
+            }
+            return current;
+        });
+        if (deleted == null) return false;
+        notifyObservers(new ChangeEvent(ChangeType.DELETE, deleted));
+        return true;
+    }
+
+    /**
+     * Compares all repository-persisted values and timestamps of two materialized POI entries.
+     *
+     * @param first current entry
+     * @param second scan snapshot
+     * @return whether the entries represent the same persisted state
+     */
+    private static boolean sameEntrySnapshot(Entry first, Entry second) {
+        WayPoint current = first.waypoint();
+        WayPoint expected = second.waypoint();
+        return first.id() == second.id()
+                && Double.compare(current.getLatitude().doubleValue(), expected.getLatitude().doubleValue()) == 0
+                && Double.compare(current.getLongitude().doubleValue(), expected.getLongitude().doubleValue()) == 0
+                && sameOptionalElevation(current.getElevation(), expected.getElevation())
+                && Objects.equals(current.getName().orElse(null), expected.getName().orElse(null))
+                && Objects.equals(current.getComment().orElse(null), expected.getComment().orElse(null))
+                && Objects.equals(current.getDescription().orElse(null), expected.getDescription().orElse(null))
+                && Objects.equals(current.getSource().orElse(null), expected.getSource().orElse(null))
+                && Objects.equals(current.getSymbol().orElse(null), expected.getSymbol().orElse(null))
+                && Objects.equals(first.region(), second.region())
+                && first.createdAt().equals(second.createdAt())
+                && first.modifiedAt().equals(second.modifiedAt());
+    }
+
+    /**
+     * Compares optional waypoint elevations by their stored numeric values.
+     *
+     * @param first current elevation
+     * @param second scan-snapshot elevation
+     * @return whether both elevations are absent or have equal numeric values
+     */
+    private static boolean sameOptionalElevation(Optional<Length> first, Optional<Length> second) {
+        return first.isEmpty() ? second.isEmpty()
+                : second.isPresent() && Double.compare(first.get().doubleValue(), second.get().doubleValue()) == 0;
     }
 
     /** Atomically combines selected duplicates, preserving the survivor's identity and creation time. */
