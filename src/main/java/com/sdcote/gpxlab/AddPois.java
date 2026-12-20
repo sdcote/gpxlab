@@ -59,9 +59,9 @@ public final class AddPois {
         return SOURCES.stream().map(Choice::name).toList();
     }
 
-    /** Queries the selected sources for points around the current in-memory track geometry.
+    /** Queries the selected sources for points around the supplied in-memory route and track geometry.
      *
-     * @param trackPoints current track points used to calculate the search area
+     * @param searchPoints current route and track points used to calculate the search area
      * @param margin search margin in kilometers
      * @param addAnonymous whether unnamed POIs should be included
      * @param cachePois whether returned points should be saved in the repository
@@ -70,8 +70,10 @@ public final class AddPois {
      * @return POI waypoints without including any existing GPX waypoints
      * @throws IOException if a selected source query fails
      * @throws InterruptedException if a source query is interrupted
+     * @throws IllegalArgumentException if source selection, search margin, or geometry is invalid
+     * @throws NullPointerException if a required argument is null
      */
-    public static List<WayPoint> retrieveWaypoints(List<WayPoint> trackPoints, double margin, boolean addAnonymous,
+    public static List<WayPoint> retrieveWaypoints(List<WayPoint> searchPoints, double margin, boolean addAnonymous,
                                                    boolean cachePois, List<String> sourceNames,
                                                    BiConsumer<Double, String> status)
             throws IOException, InterruptedException {
@@ -82,7 +84,7 @@ public final class AddPois {
         if (selected.size() != sourceNames.stream().distinct().count()) {
             throw new IllegalArgumentException("Select only available POI sources");
         }
-        return queryWaypoints(trackPoints, margin, addAnonymous, cachePois, selected, status);
+        return queryWaypoints(searchPoints, margin, addAnonymous, cachePois, selected, status);
     }
 
     /** Displays parameters and runs the task on a background thread. */
@@ -292,9 +294,9 @@ public final class AddPois {
         return bounds(points, margin);
     }
 
-    /** Queries each provider for points around the supplied track geometry and closes it after use.
+    /** Queries each provider for points around the supplied route and track geometry and closes it after use.
      *
-     * @param trackPoints points used to calculate the geographic search box
+     * @param searchPoints points used to calculate the geographic search box
      * @param margin expansion in kilometers
      * @param addAnonymous whether unnamed POIs should be included
      * @param cachePois whether every retrieved POI should be cached
@@ -303,19 +305,21 @@ public final class AddPois {
      * @return selected POIs represented as GPX waypoints
      * @throws IOException if a provider query fails
      * @throws InterruptedException if a provider query is interrupted
+     * @throws IllegalArgumentException if the source selection, margin, or search geometry is invalid
+     * @throws NullPointerException if a required argument is null
      */
-    static List<WayPoint> queryWaypoints(List<WayPoint> trackPoints, double margin, boolean addAnonymous,
+    static List<WayPoint> queryWaypoints(List<WayPoint> searchPoints, double margin, boolean addAnonymous,
                                          boolean cachePois, List<Supplier<PoiSource>> factories,
                                          BiConsumer<Double, String> status)
             throws IOException, InterruptedException {
-        Objects.requireNonNull(trackPoints, "trackPoints");
+        Objects.requireNonNull(searchPoints, "searchPoints");
         Objects.requireNonNull(factories, "factories");
         Objects.requireNonNull(status, "status");
         factories = List.copyOf(factories);
         if (factories.isEmpty()) throw new IllegalArgumentException("Select at least one POI source");
         if (!Double.isFinite(margin) || margin < 0) throw new IllegalArgumentException("Invalid margin");
-        status.accept(0.1, "Calculating track search area");
-        BoundingBox bounds = bounds(trackPoints, margin);
+        status.accept(0.1, "Calculating GPX search area");
+        BoundingBox bounds = bounds(searchPoints, margin);
         List<WayPoint> result = new java.util.ArrayList<>();
         for (int i = 0; i < factories.size(); i++) {
             double progress = 0.15 + 0.65 * i / factories.size();
@@ -340,15 +344,16 @@ public final class AddPois {
         return List.copyOf(result);
     }
 
-    /** Calculates a conservative geographic search box around track points.
+    /** Calculates a conservative geographic search box around route and track points.
      *
-     * @param points track points used as bounds input
+     * @param points route and track points used as bounds input
      * @param margin expansion in kilometers
      * @return geographic search box
-     * @throws IllegalArgumentException if no track points exist
+     * @throws IllegalArgumentException if the margin is invalid or no route or track points exist
+     * @throws NullPointerException if points is null
      */
     static BoundingBox bounds(List<WayPoint> points, double margin) {
-        if (points.isEmpty()) throw new IllegalArgumentException("The GPX file contains no track points");
+        if (points.isEmpty()) throw new IllegalArgumentException("The GPX file contains no route or track points");
         double south = 90, north = -90, west = 180, east = -180;
         for (WayPoint point : points) {
             double lat = point.getLatitude().doubleValue(), lon = point.getLongitude().doubleValue();

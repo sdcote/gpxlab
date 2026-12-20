@@ -19,6 +19,8 @@ import javafx.scene.control.TextArea;
 import javafx.scene.control.TextField;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
+import javafx.scene.input.MouseButton;
+import javafx.scene.input.MouseEvent;
 import javafx.scene.layout.HBox;
 import javafx.scene.web.WebView;
 import javafx.stage.Stage;
@@ -550,6 +552,55 @@ class GpxEditorDialogTest {
                 stage.close();
                 return null;
             });
+        }
+    }
+
+    /** Verifies route-point double-clicks zoom to the row and display the route label and optional elevation. */
+    @Test
+    void routePointDoubleClickZoomsAndDisplaysRoutePopup(@TempDir Path directory) throws Exception {
+        Path input = directory.resolve("route-map.gpx");
+        Files.writeString(input, "<gpx xmlns='http://www.topografix.com/GPX/1/1' version='1.1' creator='test'>"
+                + "<rte><name>Grandma Gatewood Trail</name>"
+                + "<rtept lat='40' lon='-78'><ele>125.5</ele></rtept>"
+                + "<rtept lat='40.1' lon='-78.1'><ele>0</ele></rtept>"
+                + "<rtept lat='40.2' lon='-78.2'/></rte></gpx>");
+        GpxDocument document = GpxDocument.read(input);
+        GpxEditorDialog editor = onFxThread(() -> new GpxEditorDialog(input, document));
+        Stage stage = field(editor, "stage", Stage.class);
+        WebView mapView = field(editor, "mapView", WebView.class);
+        TableView<?> routeTable = field(editor, "routeTable", TableView.class);
+        TableView<?> routePointTable = field(editor, "routePointTable", TableView.class);
+        try {
+            onFxThread(() -> {
+                stage.show();
+                return null;
+            });
+            assertTrue(waitForMap(editor, mapView), "Leaflet editor map did not finish loading");
+
+            onFxThread(() -> {
+                routeTable.getSelectionModel().select(0);
+                MouseEvent doubleClick = new MouseEvent(MouseEvent.MOUSE_CLICKED, 1, 1, 1, 1,
+                        MouseButton.PRIMARY, 2, false, false, false, false,
+                        true, false, false, false, false, true, null);
+                for (int index = 0; index < 3; index++) {
+                    routePointTable.getSelectionModel().select(index);
+                    routePointTable.fireEvent(doubleClick);
+                    assertEquals(18, ((Number) mapView.getEngine().executeScript("map.getZoom()")).intValue());
+                    assertEquals("R0-" + index, mapView.getEngine().executeScript("selectedMarkerId").toString());
+                    assertEquals("Grandma Gatewood Trail (" + (index + 1) + ")", mapView.getEngine()
+                            .executeScript("document.querySelector('.leaflet-popup-content strong').textContent")
+                            .toString());
+                    String details = mapView.getEngine()
+                            .executeScript("document.querySelector('.leaflet-popup-content span').textContent")
+                            .toString();
+                    String expectedCoordinates = String.format(java.util.Locale.ROOT, "%.6f, %.6f",
+                            40.0 + index * 0.1, -78.0 - index * 0.1);
+                    assertEquals(expectedCoordinates + (index == 0 ? " · Elevation: 125.5 m" : ""), details);
+                }
+                return null;
+            });
+        } finally {
+            closeEditor(editor, stage);
         }
     }
 

@@ -260,6 +260,10 @@ public final class GpxEditorDialog {
         routeName.setEditable(false);
         routeDescription.setEditable(false);
         routeComment.setEditable(false);
+        routePointTable.setOnMouseClicked(event -> {
+            if (event.getButton() == MouseButton.PRIMARY && event.getClickCount() == 2
+                    && routePointTable.getSelectionModel().getSelectedItem() != null) zoomSelectedRoutePoint();
+        });
         VBox top = new VBox(6, routeTable, routeName, routeDescription, routeComment, actionRow(add, delete));
         VBox.setVgrow(routeTable, Priority.ALWAYS);
         Label readOnly = new Label("Route points are read-only.");
@@ -872,6 +876,13 @@ public final class GpxEditorDialog {
         }
     }
 
+    /** Zooms the map in on the selected route point. */
+    private void zoomSelectedRoutePoint() {
+        if (selectedRoute >= 0 && selectedRoutePoint >= 0) {
+            centerMap("R" + selectedRoute + "-" + selectedRoutePoint, 18, true);
+        }
+    }
+
     /** Zooms the map in on the selected waypoint and opens its detail popup. */
     private void zoomSelectedWaypoint() {
         if (selectedWaypoint >= 0) centerMap("W" + selectedWaypoint, 17, true);
@@ -1097,9 +1108,9 @@ public final class GpxEditorDialog {
 
     /** Retrieves POIs in a worker thread, then merges them into the current GPX model on the JavaFX thread. */
     private void retrieveWaypoints(AddPoisParametersDialog.Parameters parameters) {
-        List<io.jenetics.jpx.WayPoint> trackPoints;
+        List<io.jenetics.jpx.WayPoint> searchPoints;
         try {
-            trackPoints = document.trackPointWaypoints();
+            searchPoints = document.routeAndTrackPointWaypoints();
         } catch (RuntimeException exception) {
             showError("Could not get waypoints", exception.getMessage());
             return;
@@ -1107,7 +1118,7 @@ public final class GpxEditorDialog {
         mapStatus.setText("Searching for points of interest…");
         Thread worker = new Thread(() -> {
             try {
-                List<io.jenetics.jpx.WayPoint> points = AddPois.retrieveWaypoints(trackPoints,
+                List<io.jenetics.jpx.WayPoint> points = AddPois.retrieveWaypoints(searchPoints,
                         parameters.margin(), parameters.addAnonymous(), parameters.cachePois(),
                         parameters.sourceNames(), (progress, message) -> Platform.runLater(() -> mapStatus.setText(message)));
                 Platform.runLater(() -> {

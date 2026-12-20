@@ -200,6 +200,43 @@ class GpxDocumentTest {
         assertEquals("100", points.get(1).elevation());
     }
 
+    /** Verifies route map labels use the route name and one-based point number, with a fallback route name. */
+    @Test
+    void createsRouteMapLabelsWithRouteNameAndPointNumber(@TempDir Path directory) throws Exception {
+        StringBuilder xml = new StringBuilder("<gpx xmlns='http://www.topografix.com/GPX/1/1' version='1.1' creator='test'>")
+                .append("<rte><name>Grandma Gatewood Trail</name>");
+        for (int i = 0; i < 14; i++) xml.append("<rtept lat='40' lon='-78'/>");
+        xml.append("</rte><rte><rtept lat='41' lon='-79'/></rte></gpx>");
+        Path path = directory.resolve("route-labels.gpx");
+        Files.writeString(path, xml);
+
+        List<List<GpxDocument.MapPoint>> lines = GpxDocument.read(path).routeMapLines();
+
+        assertEquals("Grandma Gatewood Trail (1)", lines.getFirst().getFirst().label());
+        assertEquals("Grandma Gatewood Trail (14)", lines.getFirst().get(13).label());
+        assertEquals("Route 2 (1)", lines.get(1).getFirst().label());
+    }
+
+    /** Verifies POI search geometry includes every route, track, and segment from the live document. */
+    @Test
+    void providesCurrentGeometryFromEveryRouteAndTrack(@TempDir Path directory) throws Exception {
+        Path path = directory.resolve("route-track-geometry.gpx");
+        Files.writeString(path, "<gpx xmlns='http://www.topografix.com/GPX/1/1' version='1.1' creator='test'>"
+                + "<rte><rtept lat='10' lon='20'/></rte><rte><rtept lat='11' lon='21'/></rte>"
+                + "<trk><trkseg><trkpt lat='30' lon='40'/></trkseg>"
+                + "<trkseg><trkpt lat='31' lon='41'/></trkseg></trk>"
+                + "<trk><trkseg><trkpt lat='32' lon='42'/></trkseg></trk></gpx>");
+        GpxDocument document = GpxDocument.read(path);
+
+        document.addTrackPoint(0, 1, -1, 31.5, 41.5);
+
+        assertEquals(List.of(10.0, 11.0, 30.0, 31.5, 31.0, 32.0),
+                document.routeAndTrackPointWaypoints().stream()
+                        .map(point -> point.getLatitude().doubleValue()).toList());
+        assertTrue(document.routeAndTrackPointWaypoints().stream()
+                .anyMatch(point -> point.getLongitude().doubleValue() == 41.5));
+    }
+
     /** Verifies map-drag coordinates update track geometry and survive an XML save and reload. */
     @Test
     void movesTrackMapPointsAndPersistsUpdatedCoordinates(@TempDir Path directory) throws Exception {

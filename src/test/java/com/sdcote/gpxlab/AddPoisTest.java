@@ -2,6 +2,7 @@ package com.sdcote.gpxlab;
 
 import com.sdcote.gpxlab.data.PointOfInterest;
 import com.sdcote.gpxlab.data.PointOfInterest.RepositoryException;
+import com.sdcote.gpxlab.editor.GpxDocument;
 import com.sdcote.gpxlab.poi.BoundingBox;
 import com.sdcote.gpxlab.poi.Poi;
 import com.sdcote.gpxlab.poi.PoiSource;
@@ -109,6 +110,55 @@ class AddPoisTest {
         assertEquals(List.of("Cafe"), result.stream().map(point -> point.getName().orElse("")).toList());
         assertTrue(bounds.get().south() < 10 && bounds.get().north() > 10.1);
         assertTrue(bounds.get().west() < 20 && bounds.get().east() > 20.1);
+    }
+
+    /** Verifies an empty route-and-track search reports that neither geometry type is present. */
+    @Test
+    void reportsEmptyRouteAndTrackGeometry() {
+        IllegalArgumentException exception = assertThrows(IllegalArgumentException.class,
+                () -> AddPois.queryWaypoints(List.of(), 1.5, false, false,
+                        List.of(() -> new PoiSource() {
+                            @Override
+                            public List<Poi> query(BoundingBox searchBounds) {
+                                return List.of();
+                            }
+
+                            @Override
+                            public void close() { }
+                        }), (progress, message) -> { }));
+
+        assertEquals("The GPX file contains no route or track points", exception.getMessage());
+    }
+
+    /** Verifies in-memory route and track geometry defines one POI search area and merge remains idempotent. */
+    @Test
+    void retrievesAndMergesPoisUsingAllCurrentRouteAndTrackGeometry(@TempDir Path directory) throws Exception {
+        Path path = directory.resolve("route-and-track.gpx");
+        Files.writeString(path, "<gpx xmlns='http://www.topografix.com/GPX/1/1' version='1.1' creator='test'>"
+                + "<rte><rtept lat='10' lon='20'/></rte><rte><rtept lat='11' lon='21'/></rte>"
+                + "<trk><trkseg><trkpt lat='40' lon='50'/></trkseg></trk>"
+                + "<trk><trkseg><trkpt lat='41' lon='51'/></trkseg></trk></gpx>");
+        GpxDocument document = GpxDocument.read(path);
+        AtomicReference<BoundingBox> bounds = new AtomicReference<>();
+        PoiSource source = new PoiSource() {
+            @Override
+            public List<Poi> query(BoundingBox searchBounds) {
+                bounds.set(searchBounds);
+                return List.of(new Poi("node", 1, 10.05, 20.05, Map.of("name", "Cafe")));
+            }
+
+            @Override
+            public void close() { }
+        };
+
+        List<WayPoint> points = AddPois.queryWaypoints(document.routeAndTrackPointWaypoints(), 1.5,
+                false, false, List.of(() -> source), (progress, message) -> { });
+
+        assertTrue(bounds.get().south() < 10 && bounds.get().north() > 41);
+        assertTrue(bounds.get().west() < 20 && bounds.get().east() > 51);
+        assertEquals(1, document.addPoiWaypoints(points));
+        assertEquals(0, document.addPoiWaypoints(points));
+        assertEquals(List.of("Cafe"), document.waypoints().stream().map(GpxDocument.WaypointRow::name).toList());
     }
 
     /**

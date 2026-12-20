@@ -79,3 +79,10 @@ Date and time entry in the "Edit Track Point" dialog should be performed in the 
 
 ---
 
+Double-clicking a route point zooms to that point on the map panel. The route point is labeled with the route name in bold, followed by the route point number, for example, "Grandma Gatewood Trail (14)" indicating route point 14 of the "Grandma Gatewood Trail". The second line contains the coordinates and elevation for the route point. Null and 0 elevations are not displayed.
+
+Selecting the "Get Waypoints" button retrieves waypoints for both tracks and routes. For each route and track in the GPX file, the "Get Waypoints" function shall use all tracks and routes to determine what waypoints to retrieve.
+
+---
+
+When displaying data for a waypoint, route point, or track point, the marker shall contain the name, coordinates, elevation, and, on the last line, a small hyperlink named "Google" which, when clicked, opens a browser window showing the coordinates in Google Maps. The goal of this added link is to allow the user to conduct further research on the waypoint, route point, or track point using Google Maps and related resources.

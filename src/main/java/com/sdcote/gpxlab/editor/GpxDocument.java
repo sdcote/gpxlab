@@ -408,6 +408,23 @@ public final class GpxDocument {
         return List.copyOf(points);
     }
 
+    /** Returns all route and track point geometry from the current in-memory document for POI searches.
+     *
+     * @return route and track points in document feature order
+     */
+    public List<WayPoint> routeAndTrackPointWaypoints() {
+        List<WayPoint> points = new ArrayList<>();
+        for (Element route : children(root, ROUTE)) {
+            for (Element point : children(route, ROUTE_POINT)) points.add(toWayPoint(point));
+        }
+        for (Element track : children(root, TRACK)) {
+            for (Element segment : children(track, SEGMENT)) {
+                for (Element point : children(segment, TRACK_POINT)) points.add(toWayPoint(point));
+            }
+        }
+        return List.copyOf(points);
+    }
+
     /** Simplifies one selected track segment with the shared GPX simplifier and retains the rest of the DOM.
      *
      * @param trackIndex zero-based track index
@@ -548,17 +565,23 @@ public final class GpxDocument {
         return List.copyOf(points);
     }
 
-    /** Returns route point sequences for map rendering. */
+    /** Returns route point sequences for map rendering with route names and one-based point numbers.
+     *
+     * @return route point lines in document order
+     */
     public List<List<MapPoint>> routeMapLines() {
         List<List<MapPoint>> lines = new ArrayList<>();
         List<Element> routes = children(root, ROUTE);
         for (int routeIndex = 0; routeIndex < routes.size(); routeIndex++) {
-            List<Element> points = children(routes.get(routeIndex), ROUTE_POINT);
+            Element route = routes.get(routeIndex);
+            String routeName = childText(route, "name");
+            if (routeName.isBlank()) routeName = "Route " + (routeIndex + 1);
+            List<Element> points = children(route, ROUTE_POINT);
             List<MapPoint> line = new ArrayList<>();
             for (int pointIndex = 0; pointIndex < points.size(); pointIndex++) {
                 Element point = points.get(pointIndex);
                 line.add(new MapPoint("R" + routeIndex + "-" + pointIndex, "route",
-                        pointLabel(point, "Route " + (routeIndex + 1) + " point " + (pointIndex + 1)),
+                        routeName + " (" + (pointIndex + 1) + ")",
                         latitude(point), longitude(point), childText(point, "ele"), false));
             }
             lines.add(List.copyOf(line));
