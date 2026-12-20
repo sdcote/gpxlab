@@ -12,6 +12,7 @@
     .gpx-marker.track { color: #315cff; text-shadow: 0 0 2px #fff; }
     .gpx-marker.selected { color: #ffe66d; text-shadow: 0 0 5px #111; }
     .gpx-popup { color: #202020; font: 13px sans-serif; }
+    .gpx-google-link { font-size: 11px; }
     #error { padding: 1em; color: #fff; font: 14px sans-serif; }
   </style>
   <script>window.L_DISABLE_3D = true;</script>
@@ -135,6 +136,17 @@
       popup.appendChild(title);
       popup.appendChild(document.createElement('br'));
       popup.appendChild(details);
+      var googleLink = document.createElement('a');
+      googleLink.className = 'gpx-google-link';
+      googleLink.href = 'https://www.google.com/maps/search/?api=1&query=' + point.lat + ',' + point.lon;
+      googleLink.textContent = 'Google';
+      googleLink.addEventListener('click', function (event) {
+        event.preventDefault();
+        googleLink.href = 'https://www.google.com/maps/search/?api=1&query=' + point.lat + ',' + point.lon;
+        if (window.editorBridge) window.editorBridge.onGoogleMapsRequested(point.lat, point.lon);
+      });
+      popup.appendChild(document.createElement('br'));
+      popup.appendChild(googleLink);
       marker.bindPopup(popup);
       marker.on('click', function () { notifySelection(point); marker.openPopup(); });
       marker.on('dblclick', function () {

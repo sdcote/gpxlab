@@ -48,8 +48,10 @@ import javafx.stage.Modality;
 import javafx.stage.Stage;
 import netscape.javascript.JSObject;
 
+import java.awt.Desktop;
 import java.io.File;
 import java.io.IOException;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -59,6 +61,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Consumer;
 import java.util.function.Function;
 
 /** A split map and data editor for one mutable GPX document. Construct and show on the JavaFX thread. */
@@ -67,6 +70,7 @@ public final class GpxEditorDialog {
     private static final String BUTTON_STYLE = "-fx-background-color: #3c3f41; -fx-text-fill: #ffffff;";
     private static final String INPUT_STYLE = "-fx-control-inner-background: #202020; -fx-text-fill: #ffffff;";
     private static final String MAP_USER_AGENT = "GPXLab/0.1 (GPX Editor)";
+    private static final String GOOGLE_MAPS_URL_PREFIX = "https://www.google.com/maps/search/?api=1&query=";
     private static final List<String> POINT_FIELDS = List.of("lat", "lon", "ele", "time", "magvar", "geoidheight",
             "name", "cmt", "desc", "src", "link", "sym", "type", "fix", "sat", "hdop", "vdop", "pdop",
             "ageofdgpsdata", "dgpsid");
@@ -74,6 +78,7 @@ public final class GpxEditorDialog {
 
     private final Path input;
     private final GpxDocument document;
+    private final Consumer<URI> browserOpener;
     private final Stage stage = new Stage();
     private final WebView mapView = new WebView();
     private final Label mapStatus = new Label("Loading map tiles…");
@@ -115,10 +120,29 @@ public final class GpxEditorDialog {
     private boolean allowClose;
     private boolean trackDirectionsEnabled = true;
 
-    /** Creates the editor around the requested input path and parsed document. */
+    /** Creates the editor around the requested input path and parsed document, using the system browser.
+     *
+     * @param input GPX file path
+     * @param document parsed, mutable GPX document
+     * @throws NullPointerException if the input path or document is null
+     * @throws IllegalStateException if construction is not performed on the JavaFX application thread
+     */
     public GpxEditorDialog(Path input, GpxDocument document) {
+        this(input, document, GpxEditorDialog::browse);
+    }
+
+    /** Creates the editor with an injected browser handler for controlled integrations and tests.
+     *
+     * @param input GPX file path
+     * @param document parsed, mutable GPX document
+     * @param browserOpener handler used to open fixed Google Maps URLs
+     * @throws NullPointerException if an argument is null
+     * @throws IllegalStateException if construction is not performed on the JavaFX application thread
+     */
+    GpxEditorDialog(Path input, GpxDocument document, Consumer<URI> browserOpener) {
         this.input = Objects.requireNonNull(input, "input").toAbsolutePath().normalize();
         this.document = Objects.requireNonNull(document, "document");
+        this.browserOpener = Objects.requireNonNull(browserOpener, "browserOpener");
         requireFxThread();
         buildWindow();
         installSelectionListeners();
@@ -1395,6 +1419,47 @@ public final class GpxEditorDialog {
         mapStatus.setText(label + " · " + coordinate(latitude) + ", " + coordinate(longitude));
     }
 
+    /** Opens the fixed Google Maps search URL for valid geographic coordinates.
+     *
+     * @param latitude latitude in degrees
+     * @param longitude longitude in degrees
+     */
+    private void openGoogleMaps(double latitude, double longitude) {
+        if (!Double.isFinite(latitude) || !Double.isFinite(longitude) || latitude < -90 || latitude > 90
+                || longitude < -180 || longitude > 180) {
+            mapStatus.setText("Could not open Google Maps: invalid coordinates.");
+            return;
+        }
+        URI uri = URI.create(GOOGLE_MAPS_URL_PREFIX + Double.toString(latitude) + "," + Double.toString(longitude));
+        try {
+            browserOpener.accept(uri);
+            mapStatus.setText("Opened Google Maps · " + coordinate(latitude) + ", " + coordinate(longitude));
+        } catch (RuntimeException exception) {
+            String message = exception.getMessage();
+            mapStatus.setText("Could not open Google Maps: " +
+                    (message == null || message.isBlank() ? exception.getClass().getSimpleName() : message));
+        }
+    }
+
+    /** Opens a URI in the system browser when desktop browsing is supported.
+     *
+     * @param uri URI to open
+     * @throws UnsupportedOperationException if desktop browsing is unavailable
+     * @throws IllegalStateException if the system browser cannot open the URI
+     */
+    private static void browse(URI uri) {
+        if (!Desktop.isDesktopSupported()) throw new UnsupportedOperationException("Desktop browsing is unavailable.");
+        Desktop desktop = Desktop.getDesktop();
+        if (!desktop.isSupported(Desktop.Action.BROWSE)) {
+            throw new UnsupportedOperationException("Desktop browsing is unavailable.");
+        }
+        try {
+            desktop.browse(uri);
+        } catch (IOException exception) {
+            throw new IllegalStateException(exception.getMessage(), exception);
+        }
+    }
+
     /** Creates a styled table column whose values are rendered as strings. */
     private static <T> TableColumn<T, String> column(String title, Function<T, String> value) {
         TableColumn<T, String> column = new TableColumn<>(title);
@@ -1516,6 +1581,15 @@ public final class GpxEditorDialog {
         /** Displays the selected feature's name and coordinates in the map footer. */
         public void onMapPointStatus(String label, double latitude, double longitude) {
             Platform.runLater(() -> updateMapStatus(label, latitude, longitude));
+        }
+
+        /** Opens Google Maps for coordinates supplied by a map popup link.
+         *
+         * @param latitude latitude in degrees
+         * @param longitude longitude in degrees
+         */
+        public void onGoogleMapsRequested(double latitude, double longitude) {
+            Platform.runLater(() -> openGoogleMaps(latitude, longitude));
         }
 
         /** Reports an unavailable OpenStreetMap tile to the editor footer. */

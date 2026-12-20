@@ -31,6 +31,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -42,9 +43,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -599,6 +602,118 @@ class GpxEditorDialogTest {
                 }
                 return null;
             });
+        } finally {
+            closeEditor(editor, stage);
+        }
+    }
+
+    /** Verifies point popups open fixed Google Maps URLs for their current coordinates. */
+    @Test
+    void googleLinksOpenCurrentWaypointRouteAndTrackCoordinates(@TempDir Path directory) throws Exception {
+        Path input = directory.resolve("google-links.gpx");
+        Files.writeString(input, "<gpx xmlns='http://www.topografix.com/GPX/1/1' version='1.1' creator='test'>"
+                + "<wpt lat='40' lon='-78'><name>Camp</name><ele>12.5</ele></wpt>"
+                + "<rte><name>Route Name</name><rtept lat='41' lon='-79'><ele>0</ele></rtept></rte>"
+                + "<trk><name>Trail</name><trkseg><trkpt lat='42' lon='-80'><ele>245</ele></trkpt>"
+                + "</trkseg></trk></gpx>");
+        List<URI> openedUrls = new CopyOnWriteArrayList<>();
+        AtomicBoolean failBrowser = new AtomicBoolean();
+        CountDownLatch opened = new CountDownLatch(4);
+        GpxEditorDialog editor = onFxThread(() -> new GpxEditorDialog(input, GpxDocument.read(input), uri -> {
+            if (failBrowser.get()) throw new IllegalStateException("browser unavailable");
+            openedUrls.add(uri);
+            opened.countDown();
+        }));
+        Stage stage = field(editor, "stage", Stage.class);
+        WebView mapView = field(editor, "mapView", WebView.class);
+        TabPane tabs = field(editor, "tabs", TabPane.class);
+        try {
+            onFxThread(() -> {
+                stage.show();
+                return null;
+            });
+            assertTrue(waitForMap(editor, mapView), "Leaflet editor map did not finish loading");
+
+            String[][] points = {
+                    {"W0", "Camp", "40.000000, -78.000000 · Elevation: 12.5 m", "40,-78"},
+                    {"R0-0", "Route Name (1)", "41.000000, -79.000000", "41,-79"},
+                    {"T0-0-0", "Trail (1:1)", "42.000000, -80.000000 · Elevation: 245 m", "42,-80"}
+            };
+            for (int index = 0; index < points.length; index++) {
+                String[] point = points[index];
+                int tabIndex = index;
+                onFxThread(() -> {
+                    tabs.getSelectionModel().select(tabIndex);
+                    String markerId = point[0];
+                    mapView.getEngine().executeScript("markerById['" + markerId + "'].fire('click')");
+                    assertEquals(point[1], mapView.getEngine()
+                            .executeScript("document.querySelector('.leaflet-popup-content strong').textContent")
+                            .toString());
+                    assertEquals(point[2], mapView.getEngine()
+                            .executeScript("document.querySelector('.leaflet-popup-content span').textContent")
+                            .toString());
+                    assertEquals("Google", mapView.getEngine()
+                            .executeScript("document.querySelector('.gpx-google-link').textContent").toString());
+                    assertEquals("https://www.google.com/maps/search/?api=1&query=" + point[3], mapView.getEngine()
+                            .executeScript("document.querySelector('.gpx-google-link').getAttribute('href')")
+                            .toString());
+                    assertEquals(Boolean.TRUE, mapView.getEngine().executeScript(
+                            "(function(){var link=document.querySelector('.gpx-google-link');"
+                                    + "return link.parentNode.lastChild===link && link.previousSibling.tagName==='BR'"
+                                    + " && getComputedStyle(link).fontSize==='11px';})()"));
+                    mapView.getEngine().executeScript("document.querySelector('.gpx-google-link').click()");
+                    return null;
+                });
+            }
+            String movedLatitude = "40.123456789";
+            String movedLongitude = "-78.987654321";
+            onFxThread(() -> {
+                tabs.getSelectionModel().select(0);
+                mapView.getEngine().executeScript("markerById['W0'].fire('click');pointById['W0'].lat=" + movedLatitude
+                        + ";pointById['W0'].lon=" + movedLongitude
+                        + ";markerById['W0'].setLatLng([pointById['W0'].lat,pointById['W0'].lon]);"
+                        + "document.querySelector('.gpx-google-link').click()");
+                assertEquals("https://www.google.com/maps/search/?api=1&query=" + movedLatitude + ","
+                                + movedLongitude,
+                        mapView.getEngine().executeScript("document.querySelector('.gpx-google-link').getAttribute('href')")
+                                .toString());
+                return null;
+            });
+            assertTrue(opened.await(10, TimeUnit.SECONDS), "Moved-point Google Maps callback did not complete");
+            assertEquals(List.of(
+                    URI.create("https://www.google.com/maps/search/?api=1&query=40.0,-78.0"),
+                    URI.create("https://www.google.com/maps/search/?api=1&query=41.0,-79.0"),
+                    URI.create("https://www.google.com/maps/search/?api=1&query=42.0,-80.0"),
+                    URI.create("https://www.google.com/maps/search/?api=1&query=" + movedLatitude + "," + movedLongitude)),
+                    openedUrls);
+
+            onFxThread(() -> {
+                mapView.getEngine().executeScript("window.editorBridge.onGoogleMapsRequested(NaN,0);"
+                        + "window.editorBridge.onGoogleMapsRequested(91,0)");
+                return null;
+            });
+            onFxThread(() -> {
+                assertEquals("Could not open Google Maps: invalid coordinates.",
+                        field(editor, "mapStatus", Label.class).getText());
+                return null;
+            });
+            assertEquals(4, openedUrls.size(), "Invalid coordinates must not be sent to a browser");
+
+            failBrowser.set(true);
+            onFxThread(() -> {
+                tabs.getSelectionModel().select(0);
+                mapView.getEngine().executeScript("markerById['W0'].fire('click');"
+                        + "document.querySelector('.gpx-google-link').click()");
+                return null;
+            });
+            onFxThread(() -> {
+                assertEquals("Could not open Google Maps: browser unavailable",
+                        field(editor, "mapStatus", Label.class).getText());
+                assertTrue(mapView.getEngine().getLocation().endsWith("gpx-editor-map.html"),
+                        "Clicking the link must not navigate away from the editor map");
+                return null;
+            });
+            assertEquals(4, openedUrls.size(), "Failed browser launch must not add another URL");
         } finally {
             closeEditor(editor, stage);
         }
